@@ -31,6 +31,7 @@ class Device:
     id: str
     name: str
     battery: int | None  # None = enheten rapporterar ingen nivå
+    kind: str = "device"  # "case" räknas inte mot ikonen eller lågbatterinotis
 
 
 def read_devices(timeout: float = 30.0) -> list[Device]:

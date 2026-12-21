@@ -5,6 +5,7 @@ import threading
 import pystray
 from PIL import Image, ImageDraw, ImageFont
 
+from .airpods import expand_airpods
 from .devices import Device, read_devices
 from .logger import get_logger
 
@@ -79,13 +80,13 @@ class TrayApp:
 
     def _refresh(self) -> None:
         try:
-            self._devices = read_devices()
+            self._devices = expand_airpods(read_devices())
         except Exception:
             log.error("refresh_failed", exc_info=True)
             return
 
         known = [d for d in self._devices if d.battery is not None]
-        lowest = min((d.battery for d in known), default=None)
+        lowest = min((d.battery for d in known if d.kind != "case"), default=None)
         self._icon.icon = make_icon(lowest)
         self._icon.title = (
             "\n".join(f"{d.name}: {d.battery} %" for d in known) or "Inga batterinivåer tillgängliga"
@@ -99,6 +100,8 @@ class TrayApp:
 
     def _notify_low(self, known: list[Device]) -> None:
         for dev in known:
+            if dev.kind == "case":
+                continue
             if dev.battery <= LOW_THRESHOLD:
                 if dev.id not in self._notified_low:
                     self._notified_low.add(dev.id)

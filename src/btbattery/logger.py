@@ -26,8 +26,9 @@ class JsonFormatter(logging.Formatter):
 
 
 def log_dir() -> Path:
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    path = Path(base) / "bluetooth-battery-monitor"
+    # Loggar ligger bredvid koden (<installmapp>/logs). Microsoft Store-Python omdirigerar
+    # nya mappar direkt under AppData till ett dolt paketområde, så där hade loggarna blivit osynliga.
+    path = Path(os.environ.get("BTBATTERY_LOG_DIR") or Path(__file__).resolve().parents[2] / "logs")
     path.mkdir(parents=True, exist_ok=True)
     return path
 
