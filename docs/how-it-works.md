@@ -1,0 +1,41 @@
+# How it works
+
+## Battery levels
+
+Levels are read every 60 seconds, and immediately when Bluetooth is turned on or off.
+
+**Most devices:** Windows stores the level in the PnP property `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, for both
+classic Bluetooth (HFP) and Bluetooth LE (GATT Battery Service). The app reads it through CfgMgr32 and falls back to
+PowerShell if that fails.
+
+**AirPods:** Windows does not expose their battery level, so the app listens for Apple's Bluetooth LE advertisements.
+
+- A scan takes 4 seconds and runs at most every 150 seconds. "Uppdatera nu" and turning Bluetooth on force a new one.
+- If nothing is heard, the last known levels are shown for up to 15 minutes.
+- Only advertisements from the same model as the paired AirPods, with a signal of at least -75 dBm, are used. The
+  strongest one wins. Advertisement addresses are random, so two pairs of the same model cannot be told apart.
+- The protocol is undocumented. Packets with an unexpected structure are ignored rather than guessed at.
+
+## Icon and notifications
+
+- The icon is red up to the notification level (20 % if notifications are off), yellow up to 50 % and green above that.
+  It is grey when no level is known. The AirPods case is not counted.
+- Each device gives one notification, and another only after it has been above the limit. Devices known to be charging
+  give none.
+
+## Update check
+
+Once a day the app asks the GitHub API for the latest release. A newer version gives one notification and a menu item
+that opens the download page. Nothing is downloaded or installed automatically.
+
+## Installation
+
+- Everything is installed per user. The default folder is `%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`.
+- A failed new installation is rolled back. A failed update keeps the previous program files.
+- Settings are stored in `HKEY_CURRENT_USER\Software\BluetoothBatteryMonitor`.
+- Uninstalling removes the program, autostart, shortcuts, settings and logs.
+
+## Logs
+
+JSON lines in `logs\app.log` in the installation folder. Set the environment variable `BTBATTERY_LOG_LEVEL=DEBUG` for
+more detail.
