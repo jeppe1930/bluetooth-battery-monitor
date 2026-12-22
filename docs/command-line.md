@@ -13,6 +13,8 @@ Run these from the extracted zip file:
 | `--no-shortcuts` | Do not create a Start menu shortcut |
 | `--no-start` | Do not start the app after installation |
 
+An update without these options keeps the existing choices for autostart and shortcut.
+
 `--dir` and the `--no-…` options only apply together with `--silent`.
 
 `install.bat` returns before the installation is finished. In scripts that need the result, run `installer.exe` with

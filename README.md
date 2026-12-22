@@ -16,6 +16,7 @@ Requires 64-bit Windows 10 or 11. No administrator rights are needed.
 
 1. Download the zip file from the [latest release](https://github.com/jeppe1930/bluetooth-battery-monitor/releases/latest).
 2. Extract it and double-click `install.bat`.
+3. Choose the folder, and whether you want automatic start and a Start menu shortcut.
 
 The app is not code-signed, so Windows may show a SmartScreen warning. Choose **More info** > **Run anyway** to continue.
 
@@ -28,6 +29,7 @@ Click the icon to open the menu:
 | Menu item | What it does |
 |---|---|
 | Notify at (*Varna vid*) | Sets the level for low battery notifications (20% by default), or turns them off |
+| Start with Windows (*Starta med Windows*) | Turns automatic start on or off |
 | Check for updates (*Sök efter uppdateringar*) | Turns the daily check for new versions on or off |
 | English / Svenska | Switches language. The choice is remembered |
 | Refresh now (*Uppdatera nu*) | Reads all levels again |
@@ -35,18 +37,18 @@ Click the icon to open the menu:
 
 ## Update
 
-The app tells you when a new version is available. Download it and run `install.bat` again. Your settings are kept.
+The app tells you when a new version is available. Download it and run `install.bat` again. Your settings and choices are kept.
 
 ## Uninstall
 
 Go to Windows **Settings** > **Apps**, find Bluetooth Battery Monitor and choose **Uninstall**. This removes the app
-folder, settings, logs, autostart and shortcut.
+folder with its settings and logs, the automatic start and the shortcut.
 
 ## Troubleshooting
 
 - **A device shows "unknown" (*okänt*):** it does not report its battery level to Windows.
-- **AirPods show "unknown" (*okänt*):** they must be paired with the PC and either in your ears or in the open case. Then choose
-  **Refresh now** (*Uppdatera nu*).
+- **AirPods show "unknown" (*okänt*):** they must be paired with the PC and either in your ears or in the open
+  case. Then choose **Refresh now** (*Uppdatera nu*).
 - **AirPods show the wrong level:** someone else's AirPods of the same model may be closer to the PC than yours.
 - **Something else:** [open an issue](https://github.com/jeppe1930/bluetooth-battery-monitor/issues) and describe what
   happened. The log is in `logs\app.log` in the installation folder. It contains device names, so check it before

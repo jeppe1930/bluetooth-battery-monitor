@@ -82,6 +82,8 @@ pub struct Options {
 pub trait Backend: Send + Sync + 'static {
     fn installed_dir(&self) -> Option<String>;
     fn default_dir(&self) -> String;
+    /// Om autostart och genväg ska vara ikryssade från början.
+    fn choices(&self) -> (bool, bool);
     fn validate(&self, dir: &str) -> std::result::Result<String, String>;
     fn is_app_dir(&self, dir: &Path) -> bool;
     /// Dit loggen sparas om något går fel.
@@ -146,6 +148,7 @@ pub fn run_with(mode: Mode, backend: impl Backend, scale: f64, dark: bool) -> Re
     let window = create_window(scale)?;
     let existing = backend.installed_dir();
     let dir = existing.clone().unwrap_or_else(|| backend.default_dir());
+    let (autostart, shortcuts) = backend.choices();
     let palette = if dark { &layout::DARK } else { &layout::LIGHT };
     if dark {
         theme::use_dark_title_bar(window);
@@ -153,7 +156,7 @@ pub fn run_with(mode: Mode, backend: impl Backend, scale: f64, dark: bool) -> Re
     let fonts = Fonts::new(scale);
     let wizard: &'static Wizard = Box::leak(Box::new(Wizard {
         window,
-        handles: Handles::create(window, &fonts, &dir)?,
+        handles: Handles::create(window, &fonts, &dir, [autostart, shortcuts, true])?,
         validation: RefCell::new(backend.validate(&dir)),
         backend: Arc::new(backend),
         scale,

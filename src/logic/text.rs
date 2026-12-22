@@ -42,6 +42,10 @@ pub fn menu_bluetooth_settings() -> &'static str {
     pick("Öppna Bluetooth-inställningar", "Open Bluetooth settings")
 }
 
+pub fn menu_autostart() -> &'static str {
+    pick("Starta med Windows", "Start with Windows")
+}
+
 pub fn menu_update_check() -> &'static str {
     pick("Sök efter uppdateringar", "Check for updates")
 }

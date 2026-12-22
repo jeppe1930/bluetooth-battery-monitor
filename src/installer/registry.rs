@@ -1,34 +1,16 @@
-//! Autostart och posten i "Appar och funktioner" (HKEY_CURRENT_USER).
+//! Posten i "Appar och funktioner" (HKEY_CURRENT_USER).
 
 use std::path::{Path, PathBuf};
 
 use windows_registry::{CURRENT_USER, Value};
 
-use super::{APP_ID, APP_NAME, APP_VERSION};
+use super::{APP_NAME, APP_VERSION};
 use crate::win::Result;
 
-const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-/// Här minns Windows att användaren har fått veta att appen startar automatiskt.
-const RUN_NOTIFICATION: &str = r"Software\Microsoft\Windows\CurrentVersion\RunNotification";
-const STARTUP_APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const NOTIFY_ICONS: &str = "Control Panel\\NotifyIconSettings";
 pub const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BluetoothBatteryMonitor";
 
 pub type Values = Vec<(String, Value)>;
-
-pub fn autostart() -> Option<String> {
-    CURRENT_USER.open(RUN_KEY).ok()?.get_string(APP_ID).ok()
-}
-
-/// None tar bort autostarten.
-pub fn set_autostart(command: Option<&str>) -> Result<()> {
-    match command {
-        Some(command) => CURRENT_USER.create(RUN_KEY)?.set_string(APP_ID, command)?,
-        None if autostart().is_some() => CURRENT_USER.create(RUN_KEY)?.remove_value(APP_ID)?,
-        None => {}
-    }
-    Ok(())
-}
 
 pub fn install_location() -> Option<PathBuf> {
     let location = CURRENT_USER
@@ -71,16 +53,6 @@ pub fn restore_registration(old: Option<Values>) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Glömmer om användaren stängt av autostarten i Windows inställningar, annars gäller det även nästa installation.
-pub fn forget_autostart_choice() {
-    if let Ok(key) = CURRENT_USER.options().read().write().open(STARTUP_APPROVED) {
-        let _ = key.remove_value(APP_ID);
-    }
-    if let Ok(key) = CURRENT_USER.options().read().write().open(RUN_NOTIFICATION) {
-        let _ = key.remove_value(format!("StartupTNoti{APP_ID}"));
-    }
 }
 
 /// Tar bort Windows 11:s post om ikonens plats i aktivitetsfältet, som annars blir kvar för alltid.

@@ -21,6 +21,8 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 struct Demo {
     existing: bool,
     fail: bool,
+    /// Användaren har valt bort autostart och genväg.
+    without_extras: bool,
     installed: Arc<Mutex<Option<Options>>>,
 }
 
@@ -30,6 +32,9 @@ impl Backend for Demo {
     }
     fn default_dir(&self) -> String {
         DIR.into()
+    }
+    fn choices(&self) -> (bool, bool) {
+        (!self.without_extras, !self.without_extras)
     }
     fn validate(&self, dir: &str) -> std::result::Result<String, String> {
         if dir == DIR {
@@ -336,6 +341,27 @@ fn update_can_switch_to_uninstall() {
     ui.wait_page("Avinstallationen är klar");
     ui.press(VK_RETURN);
     assert_eq!(ui.exit_code(), 0);
+}
+
+#[test]
+fn update_keeps_earlier_choices() {
+    let demo = Demo {
+        existing: true,
+        without_extras: true,
+        ..Demo::default()
+    };
+    let ui = Ui::open(Mode::Install, demo.clone(), false);
+    ui.press(VK_RETURN);
+    ui.wait_page("Alternativ");
+    ui.press(VK_RETURN);
+    ui.wait_page("Installationen är klar");
+    ui.press(VK_RETURN);
+    assert_eq!(ui.exit_code(), 0);
+    let options = demo.installed.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        (options.autostart, options.shortcuts, options.start_now),
+        (false, false, true)
+    );
 }
 
 #[test]

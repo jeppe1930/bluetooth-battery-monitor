@@ -65,8 +65,8 @@ mod tests {
 
     #[test]
     fn checks_once_and_retries_after_errors() {
-        let key = format!("Software\\BluetoothBatteryMonitor-test-update-{}", std::process::id());
-        let settings = Settings::at(key);
+        let temp = crate::win::test_dir::TempDir::new("update");
+        let settings = Settings::in_dir(&temp.0);
         let mut calls = 0;
         assert_eq!(check(&settings, &mut || Err("inget nät".into())), None);
         let mut fetch = || {
@@ -84,7 +84,6 @@ mod tests {
         settings.set_update_check(false).unwrap();
         assert_eq!(check(&settings, &mut fetch), None);
         assert_eq!(calls, 1);
-        settings.remove().unwrap();
     }
 
     /// Kräver internet: cargo test -- --ignored

@@ -1,5 +1,6 @@
 //! Windows-lagret.
 
+pub mod autostart;
 pub mod ble;
 pub mod devices;
 pub mod files;
@@ -29,4 +30,27 @@ pub unsafe fn register_class(class: &WNDCLASSEXW) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub mod test_dir {
+    use std::fs;
+    use std::path::PathBuf;
+
+    /// En egen mapp i %TEMP% som raderas efter testet.
+    pub struct TempDir(pub PathBuf);
+
+    impl TempDir {
+        pub fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("btbattery-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 }

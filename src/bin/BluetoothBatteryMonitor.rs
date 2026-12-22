@@ -9,7 +9,9 @@ fn main() {
     use btbattery::logic::airpods::AirPods;
     use btbattery::logic::record::Log;
     use btbattery::logic::{Reading, Status};
-    use btbattery::win::{ble, devices, instance::Instance, logger, settings::Settings, tray, update};
+    use btbattery::win::{
+        autostart::Autostart, ble, devices, instance::Instance, logger, settings::Settings, tray, update,
+    };
 
     let log = logger::setup();
     let Some(_instance) = Instance::acquire() else {
@@ -43,7 +45,8 @@ fn main() {
         delay: Duration::from_secs(3 * 60),
         latest: Box::new(|| update::latest_tag(update::REPOSITORY)),
     };
-    if let Err(error) = tray::run(Settings::app(), updates, source) {
+    let autostart = Autostart::app(&std::env::current_exe().unwrap_or_default());
+    if let Err(error) = tray::run(Settings::app(), autostart, updates, source) {
         log.error("tray_failed", &[("error", error.to_string().into())]);
         std::process::exit(1);
     }

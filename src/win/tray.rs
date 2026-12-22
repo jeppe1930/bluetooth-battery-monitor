@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
+use super::autostart::Autostart;
 use super::settings::Settings;
 use super::{Result, ble, logger, register_class, update};
 use crate::logic::lang::{self, Lang};
@@ -40,6 +41,7 @@ const ID_BLUETOOTH_SETTINGS: usize = 3;
 const ID_NEW_VERSION: usize = 4;
 const ID_UPDATE_CHECK: usize = 5;
 const ID_LANGUAGE: usize = 6;
+const ID_AUTOSTART: usize = 7;
 /// Plus gränsen i procent.
 const ID_THRESHOLD: usize = 100;
 
@@ -128,6 +130,7 @@ struct Tray {
     waker: Waker,
     status: Cell<Status>,
     settings: Settings,
+    autostart: Autostart,
     shared: Arc<Shared>,
     new_version: RefCell<Option<String>>,
     /// Om den senaste notisen gällde en ny version, så att ett klick på den öppnar nedladdningen.
@@ -143,6 +146,7 @@ thread_local! {
 /// argument är sant när användaren bett om en uppdatering eller när Bluetooth slagits av eller på.
 pub fn run(
     settings: Settings,
+    autostart: Autostart,
     mut updates: UpdateCheck,
     source: impl FnMut(&Waker, bool) -> Result<Reading> + Send + 'static,
 ) -> Result<()> {
@@ -156,7 +160,12 @@ pub fn run(
     let (wake_tx, wakes) = mpsc::channel();
     let waker = Waker(wake_tx);
     // Lever lika länge som processen, så att fönsterproceduren kan hålla en referens.
-    let tray: &'static Tray = Box::leak(Box::new(Tray::new(settings.clone(), messages, waker.clone())?));
+    let tray: &'static Tray = Box::leak(Box::new(Tray::new(
+        settings.clone(),
+        autostart,
+        messages,
+        waker.clone(),
+    )?));
     let window = tray.window;
     TRAY.set(Some(tray));
     // SAFETY: fönstret är vårt. Behövs för att få meddelandet även om appen körs med högre behörighet.
@@ -282,7 +291,7 @@ fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
 }
 
 impl Tray {
-    fn new(settings: Settings, messages: Receiver<Message>, waker: Waker) -> Result<Self> {
+    fn new(settings: Settings, autostart: Autostart, messages: Receiver<Message>, waker: Waker) -> Result<Self> {
         let shared = Shared::new(&settings);
         lang::set(shared.language());
         let threshold = shared.threshold.load(Ordering::Relaxed);
@@ -299,6 +308,7 @@ impl Tray {
             new_version: RefCell::new(update::known(&settings)),
             update_note: Cell::default(),
             settings,
+            autostart,
             shared: Arc::new(shared),
             menu_open: Cell::default(),
         })
@@ -400,6 +410,7 @@ impl Tray {
             thresholds.add_choice(&text::threshold(percent), id, MFT_RADIOCHECK, percent == current)?;
         }
         menu.add_submenu(text::menu_threshold(), thresholds)?;
+        menu.add_choice(text::menu_autostart(), ID_AUTOSTART, MFT_STRING, self.autostart.is_on())?;
         menu.add_choice(text::menu_update_check(), ID_UPDATE_CHECK, MFT_STRING, update_check)?;
         menu.add(text::menu_language(), ID_LANGUAGE, true)?;
         menu.add(text::menu_refresh(), ID_REFRESH, true)?;
@@ -456,6 +467,18 @@ impl Tray {
                 lang::set(language);
                 self.shared.english.store(language == Lang::English, Ordering::Relaxed);
                 let _ = self.waker.0.send(Wake::Language);
+            }
+            ID_AUTOSTART => {
+                let on = !self.autostart.is_on();
+                log.info("autostart_changed", &[("on", on.into())]);
+                let result = if on {
+                    self.autostart.turn_on()
+                } else {
+                    self.autostart.turn_off()
+                };
+                if let Err(error) = result {
+                    log.error("autostart_failed", &[("error", error.to_string().into())]);
+                }
             }
             ID_UPDATE_CHECK => {
                 let on = !self.settings.update_check();
@@ -689,12 +712,12 @@ mod tests {
 
     use super::*;
     use crate::logic::Device;
+    use crate::win::test_dir::TempDir;
 
-    fn settings(name: &str) -> Settings {
-        Settings::at(format!(
-            "Software\\BluetoothBatteryMonitor-test-{name}-{}",
-            std::process::id()
-        ))
+    fn autostart(name: &str) -> (String, Autostart) {
+        let key = format!("Software\\BluetoothBatteryMonitor-test-{name}-{}", std::process::id());
+        let autostart = Autostart::at(&key, std::path::Path::new("C:\\app.exe"));
+        (key, autostart)
     }
 
     /// Radernas text och om de är markerade. Undermenyns rader är indragna, avskiljare tomma.
@@ -724,10 +747,12 @@ mod tests {
 
     #[test]
     fn menu_shows_status_and_saves_the_threshold() {
-        let settings = settings("menu");
+        let temp = TempDir::new("menu");
+        let settings = Settings::in_dir(&temp.0);
+        let (key, autostart) = autostart("menu");
         let (_messages, messages) = mpsc::channel();
         let (waker, wakes) = mpsc::channel();
-        let tray = Tray::new(settings.clone(), messages, Waker(waker)).unwrap();
+        let tray = Tray::new(settings.clone(), autostart, messages, Waker(waker)).unwrap();
         let off = Reading {
             status: Status::Off,
             devices: Vec::new(),
@@ -748,7 +773,7 @@ mod tests {
                 rows.push(format!("  {choice}{mark}"));
             }
             let update_check = "Sök efter uppdateringar (vald)";
-            rows.extend([update_check, "English", "Uppdatera nu", "Avsluta"].map(str::to_owned));
+            rows.extend(["Starta med Windows", update_check, "English", "Uppdatera nu", "Avsluta"].map(str::to_owned));
             rows
         };
         assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("20 %"));
@@ -769,6 +794,12 @@ mod tests {
         assert!(menu().contains(&text::menu_update_check().to_owned()));
         assert!(!menu().iter().any(|row| row.starts_with("Ny version")));
 
+        for on in [true, false, true] {
+            tray.command(ID_AUTOSTART);
+            assert_eq!(tray.autostart.is_on(), on);
+        }
+        assert!(menu().contains(&"Starta med Windows (vald)".to_owned()));
+
         tray.command(ID_LANGUAGE);
         assert_eq!(settings.language(), Lang::English);
         assert_eq!(wakes.try_recv(), Ok(Wake::Language));
@@ -783,6 +814,7 @@ mod tests {
             "  15%",
             "  20%",
             "  30% (vald)",
+            "Start with Windows (vald)",
             "Check for updates",
             "Svenska",
             "Refresh now",
@@ -790,7 +822,7 @@ mod tests {
         ];
         assert_eq!(menu(), english);
         assert_eq!(Shared::new(&settings).language(), Lang::English, "minns valet");
-        settings.remove().unwrap();
+        windows_registry::CURRENT_USER.remove_tree(&key).unwrap();
         // SAFETY: fönstret skapades på den här tråden.
         unsafe { DestroyWindow(tray.window) }.unwrap();
     }
@@ -860,7 +892,8 @@ mod tests {
                 delay: Duration::from_secs(60),
                 latest: Box::new(|| Ok(None)),
             };
-            run(settings("run"), updates, source).map_err(|e| e.to_string())
+            let temp = TempDir::new("run");
+            run(Settings::in_dir(&temp.0), autostart("run").1, updates, source).map_err(|e| e.to_string())
         });
         assert!(!read_rx.recv_timeout(Duration::from_secs(10)).unwrap());
 

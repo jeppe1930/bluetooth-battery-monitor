@@ -30,17 +30,17 @@ that opens the download page. Nothing is downloaded or installed automatically.
 
 ## Installation
 
-The app is installed per user. The program files and logs are in one folder, by default
+The app is installed per user. The program files, settings (`settings.json`) and logs are in one folder, by default
 `%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`. Windows requires a few things to be elsewhere:
 
 | What | Where |
 |---|---|
-| Settings | `HKCU\Software\BluetoothBatteryMonitor` |
-| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BluetoothBatteryMonitor` |
+| Autostart (optional) | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BluetoothBatteryMonitor` |
 | Entry in Installed apps | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BluetoothBatteryMonitor` |
-| Shortcut | `Bluetooth Battery Monitor.lnk` in the Start menu |
+| Shortcut (optional) | `Bluetooth Battery Monitor.lnk` in the Start menu |
 
 - Uninstalling removes all of this, and what Windows itself has stored about the icon and autostart.
+- An update keeps the settings, and does not turn on autostart or add a shortcut you have opted out of.
 - A failed new installation is rolled back. A failed update keeps the previous program files.
 - The installer leaves nothing where it is run. If something goes wrong, its log is saved as
   `%TEMP%\BluetoothBatteryMonitor.log`.

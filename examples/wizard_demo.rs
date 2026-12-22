@@ -38,6 +38,9 @@ fn main() {
         fn default_dir(&self) -> String {
             DIR.into()
         }
+        fn choices(&self) -> (bool, bool) {
+            (true, true)
+        }
         fn validate(&self, dir: &str) -> std::result::Result<String, String> {
             if dir == DIR {
                 Ok("Mappen är OK. Appen behöver cirka 4 MB och du har 123.4 GB ledigt.".into())

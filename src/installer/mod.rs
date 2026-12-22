@@ -13,7 +13,8 @@ use crate::logic::cli::{self, Args};
 use crate::logic::lang::{self, pick, tr};
 use crate::logic::paths;
 use crate::logic::record::{Log, Value};
-use crate::win::settings::Settings;
+use crate::win::autostart::Autostart;
+use crate::win::settings::{self, Settings};
 use crate::win::{Result, files, logger, process};
 use crate::wizard::{self, Backend, Mode, Options};
 
@@ -31,7 +32,9 @@ const MIN_FREE_MB: u64 = 20;
 
 /// Installerns ingång. Returnerar processens exitkod.
 pub fn main() -> i32 {
-    lang::set(Settings::app().language());
+    if let Some(dir) = installed_dir() {
+        lang::set(Settings::in_dir(&dir).language());
+    }
     let args = match cli::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
@@ -84,14 +87,15 @@ fn run_silent(args: Args) -> Result<()> {
         };
         return uninstall(&dir, &step);
     }
+    let (autostart, shortcuts) = current_choices();
     let options = Options {
         dir: chosen
             .or_else(installed_dir)
             .unwrap_or_else(default_dir)
             .to_string_lossy()
             .into_owned(),
-        autostart: !args.no_autostart,
-        shortcuts: !args.no_shortcuts,
+        autostart: autostart && !args.no_autostart,
+        shortcuts: shortcuts && !args.no_shortcuts,
         start_now: !args.no_start,
         language: lang::get(),
     };
@@ -107,6 +111,9 @@ impl Backend for Installer {
     }
     fn default_dir(&self) -> String {
         default_dir().to_string_lossy().into_owned()
+    }
+    fn choices(&self) -> (bool, bool) {
+        current_choices()
     }
     fn validate(&self, dir: &str) -> std::result::Result<String, String> {
         validate_dir(dir)
@@ -144,6 +151,10 @@ fn shortcut() -> PathBuf {
     start_menu().join(format!("{APP_NAME}.lnk"))
 }
 
+fn has_shortcut() -> bool {
+    shortcut().exists() || start_menu().join(APP_NAME).exists()
+}
+
 fn remove_shortcut() {
     let _ = fs::remove_file(shortcut());
     remove_old_shortcuts();
@@ -152,6 +163,13 @@ fn remove_shortcut() {
 /// Version 1.0.0 hade en egen mapp i Startmenyn.
 fn remove_old_shortcuts() {
     let _ = fs::remove_dir_all(start_menu().join(APP_NAME));
+}
+
+/// Om autostart och genväg ska vara förvalda. En uppdatering behåller det användaren har valt.
+fn current_choices() -> (bool, bool) {
+    installed_dir().map_or((true, true), |dir| {
+        (Autostart::app(&dir.join(APP_EXE)).is_on(), has_shortcut())
+    })
 }
 
 fn is_app_dir(dir: &Path) -> bool {
@@ -166,7 +184,10 @@ fn is_leftover(dir: &Path) -> bool {
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     let is_program = |name: &str| [APP_EXE, UNINSTALL_EXE].iter().any(|exe| is_version_of(name, exe));
-    names.iter().any(|n| is_program(n)) && names.iter().all(|n| is_program(n) || n == "logs")
+    names.iter().any(|n| is_program(n))
+        && names
+            .iter()
+            .all(|n| is_program(n) || n == "logs" || is_version_of(n, settings::FILE_NAME))
 }
 
 fn installed_dir() -> Option<PathBuf> {
@@ -329,21 +350,24 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
         ])?;
     }
 
-    let old_autostart = registry::autostart();
+    let autostart = Autostart::app(&app);
+    changes.autostart = Some(autostart.value());
     if options.autostart {
         step(pick("Aktiverar autostart", "Turning on autostart"));
-        changes.autostart = Some(old_autostart);
-        registry::set_autostart(Some(&quoted(&app)))?;
-    } else if old_autostart.is_some() {
-        changes.autostart = Some(old_autostart);
-        registry::set_autostart(None)?;
+        autostart.turn_on()?;
+    } else {
+        autostart.turn_off()?;
     }
 
     if options.shortcuts {
         step(pick("Skapar genväg i Startmenyn", "Creating the Start menu shortcut"));
-        changes.shortcut = Some(shortcut().exists());
+        changes.shortcut = Some(has_shortcut());
         create_shortcut(dir)?;
         remove_old_shortcuts();
+    } else if has_shortcut() {
+        step(pick("Tar bort genvägen", "Removing the shortcut"));
+        changes.shortcut = Some(true);
+        remove_shortcut();
     }
 
     step(pick(
@@ -358,6 +382,20 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
         .sum();
     registry::register(dir, &app, &format!("{} --uninstall", quoted(&uninstaller)), size)?;
 
+    let settings = Settings::in_dir(dir);
+    let warn_settings = |result: Result<()>| {
+        if let Err(error) = result {
+            logger::get().warning("settings_save_failed", &[("error", error.to_string().into())]);
+        }
+    };
+    if let Some(previous) = &changes.previous {
+        warn_settings(settings.copy_from(previous));
+    }
+    warn_settings(settings.move_from_registry());
+    if settings.language() != options.language {
+        warn_settings(settings.set_language(options.language));
+    }
+
     if let Some(previous) = &changes.previous {
         // Den gamla installationen rörs först nu, när den nya är klar.
         step(pick(
@@ -370,13 +408,6 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
         }) {
             logger::get().warning("remove_previous_failed", &[("error", error.to_string().into())]);
         }
-    }
-
-    let settings = Settings::app();
-    if settings.language() != options.language
-        && let Err(error) = settings.set_language(options.language)
-    {
-        logger::get().warning("settings_save_failed", &[("error", error.to_string().into())]);
     }
 
     if options.start_now {
@@ -501,7 +532,8 @@ fn rollback(dir: &Path, changes: Changes) {
     };
     warn("rollback_stop_failed", process::stop(&dir.join(APP_EXE)));
     if let Some(old) = changes.autostart {
-        warn("rollback_run_value_failed", registry::set_autostart(old.as_deref()));
+        let autostart = Autostart::app(&dir.join(APP_EXE));
+        warn("rollback_run_value_failed", autostart.set_value(old.as_deref()));
     }
     if let Some(old) = changes.registration {
         warn("rollback_uninstall_key_failed", registry::restore_registration(old));
@@ -537,8 +569,7 @@ fn uninstall_steps(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
     process::stop(&dir.join(APP_EXE))?;
 
     step(pick("Tar bort autostart", "Removing autostart"));
-    registry::set_autostart(None)?;
-    registry::forget_autostart_choice();
+    Autostart::app(&dir.join(APP_EXE)).remove()?;
 
     step(pick("Tar bort genvägen", "Removing the shortcut"));
     remove_shortcut();
@@ -546,9 +577,7 @@ fn uninstall_steps(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
     step(pick("Tar bort registerpost", "Removing the registry entry"));
     registry::restore_registration(None)?;
     registry::forget_icon(&dir.join(APP_EXE));
-    if let Err(error) = Settings::app().remove() {
-        log.warning("remove_settings_failed", &[("error", error.to_string().into())]);
-    }
+    settings::remove_from_registry();
 
     step(pick("Tar bort programfiler", "Removing program files"));
     schedule_delete(dir)?;
@@ -601,22 +630,7 @@ fn delete_script(dir: &Path, wait_for: Option<u32>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("btbattery-{name}-{}", std::process::id()));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::win::test_dir::TempDir;
 
     fn validate(path: &Path) -> std::result::Result<String, String> {
         validate_dir(&path.display().to_string())
@@ -661,6 +675,7 @@ mod tests {
         fs::create_dir_all(rest.join("logs")).unwrap();
         assert!(validate(&rest).is_err(), "en mapp med bara logs kan vara någon annans");
         fs::write(rest.join("uninstall.exe.42.old"), "x").unwrap();
+        fs::write(rest.join("settings.json"), "{}").unwrap();
         assert!(validate(&rest).unwrap().starts_with("Mappen är OK."));
         fs::write(rest.join("installer.exe"), "x").unwrap();
         assert!(validate(&rest).is_err(), "en uppackad zip");

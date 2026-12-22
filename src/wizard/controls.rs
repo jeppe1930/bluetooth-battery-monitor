@@ -7,7 +7,7 @@ use windows::Win32::UI::Accessibility::{
     NotificationKind_ActionCompleted, NotificationProcessing_MostRecent, UiaClientsAreListening,
     UiaHostProviderFromHwnd, UiaRaiseNotificationEvent,
 };
-use windows::Win32::UI::Controls::{BST_CHECKED, EM_SETMARGINS};
+use windows::Win32::UI::Controls::{BST_CHECKED, BST_UNCHECKED, EM_SETMARGINS};
 use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BSTR, HSTRING, PCWSTR, w};
@@ -43,7 +43,7 @@ pub struct Handles {
 impl Handles {
     /// Skapar alla kontroller, dolda. De skapas i den ordning som Tab och skärmläsare går; ledtexten måste stå
     /// direkt före textfältet för att bli dess namn.
-    pub fn create(parent: HWND, fonts: &Fonts, dir: &str) -> Result<Self> {
+    pub fn create(parent: HWND, fonts: &Fonts, dir: &str, checked: [bool; 3]) -> Result<Self> {
         let font = fonts.get(Font::Body);
         let create = |class: PCWSTR, text: &str, style: WINDOW_STYLE, id: usize| -> Result<HWND> {
             // SAFETY: klass och text lever under anropet, och föräldern är vårt fönster.
@@ -83,8 +83,9 @@ impl Handles {
         for (i, check) in checks.iter_mut().enumerate() {
             let style = stop | WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
             *check = create(w!("BUTTON"), "", style, ID_CHECK + i)?;
+            let state = if checked[i] { BST_CHECKED } else { BST_UNCHECKED };
             // SAFETY: kontrollen är vår.
-            unsafe { SendMessageW(*check, BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None) };
+            unsafe { SendMessageW(*check, BM_SETCHECK, Some(WPARAM(state.0 as usize)), None) };
         }
         // SAFETY: kontrollen är vår. 3 = vänster och höger marginal, som sätts till 0.
         unsafe { SendMessageW(field, EM_SETMARGINS, Some(WPARAM(3)), Some(LPARAM(0))) };
