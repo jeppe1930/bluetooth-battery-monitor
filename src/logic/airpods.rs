@@ -33,8 +33,13 @@ impl AirPods {
         let mut levels = None;
         if force || now - self.last_scan >= SCAN_INTERVAL_SECONDS {
             self.last_scan = now; // även en misslyckad skanning räknas
-            let unread = devices.iter().filter(|d| is_unread_airpods(d));
-            levels = scan(&unread.filter_map(|d| d.model).collect::<Vec<_>>());
+            // Saknar något par känd modell godtas alla, annars skulle det paret aldrig hittas. BLE-poster har
+            // aldrig någon modell och räknas inte.
+            let unread = devices
+                .iter()
+                .filter(|d| is_unread_airpods(d) && !d.id.starts_with("BTHLE"));
+            let models: Option<Vec<u16>> = unread.map(|d| d.model).collect();
+            levels = scan(&models.unwrap_or_default());
             if let Some(found) = levels {
                 self.last = Some((now, found));
                 log.info(
@@ -66,10 +71,12 @@ impl AirPods {
             return devices;
         };
 
-        // Nivåerna hör till paret med samma modell. Andra par med känd modell finns kvar som okända.
+        // Nivåerna hör till paret med samma modell, annars till ett med okänd modell. Andra par med känd modell
+        // finns kvar som okända.
         let (unread, mut result): (Vec<Device>, Vec<Device>) = devices.into_iter().partition(is_unread_airpods);
         let same_model = |d: &&Device| d.model == Some(levels.model);
-        let Some(base) = unread.iter().find(same_model).or(unread.first()) else {
+        let unknown = || unread.iter().find(|d| d.model.is_none());
+        let Some(base) = unread.iter().find(same_model).or_else(unknown).or(unread.first()) else {
             return result;
         };
         let others = unread.iter().filter(|d| d.id != base.id && d.model.is_some());
@@ -126,7 +133,6 @@ mod tests {
 
     #[test]
     fn levels_go_to_the_pair_with_the_same_model() {
-        let mut state = AirPods::default();
         let levels = PodLevels {
             left: Some(55),
             right: None,
@@ -138,18 +144,30 @@ mod tests {
             },
             model: 0x0E20,
         };
-        let devices = vec![paired("A", Some(0x1420)), paired("B", Some(0x0E20)), paired("C", None)];
-        let result = state.expand(devices, true, 1000.0, &Quiet, |models| {
-            assert_eq!(models, [0x1420, 0x0E20]);
-            Some(levels)
-        });
-        let short: Vec<_> = result.iter().map(|d| (d.id.as_str(), d.battery, d.charging)).collect();
+        let expand = |devices: &[Device], expected: &[u16]| {
+            let result = AirPods::default().expand(devices.to_vec(), true, 1000.0, &Quiet, |models| {
+                assert_eq!(models, expected);
+                Some(levels)
+            });
+            let short = |d: Device| (d.id, d.battery, d.charging);
+            result.into_iter().map(short).collect::<Vec<_>>()
+        };
+        let row = |id: &str, battery, charging| (id.to_owned(), battery, charging);
+        let (a, b) = (paired("A", Some(0x1420)), paired("B", Some(0x0E20)));
         assert_eq!(
-            short,
+            expand(&[a.clone(), b, paired("BTHLE\\DEV_B", None)], &[0x1420, 0x0E20]),
             [
-                ("A", None, false),
-                ("B#vänster", Some(55), true),
-                ("B#fodral", Some(95), false)
+                row("A", None, false),
+                row("B#vänster", Some(55), true),
+                row("B#fodral", Some(95), false)
+            ]
+        );
+        assert_eq!(
+            expand(&[a, paired("C", None)], &[]),
+            [
+                row("A", None, false),
+                row("C#vänster", Some(55), true),
+                row("C#fodral", Some(95), false)
             ]
         );
     }

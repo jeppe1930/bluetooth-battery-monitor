@@ -70,8 +70,8 @@ Rust, byggt från WSL eller Linux för Windows:
     scripts/build.sh                                  # kontroller, bygge och zip i dist/
     cargo test --target x86_64-pc-windows-gnu         # testerna på riktig Windows (från WSL)
 
-Testerna på Windows öppnar wizarden och en tray-ikon en kort stund. De installerar inget. På GitHub körs allt vid
-varje push, även på Windows. Dependabot föreslår uppdateringar av beroenden varje vecka.
+Testerna på Windows öppnar wizarden och en tray-ikon en kort stund. De installerar inget. GitHub kör alla
+tester, även på Windows, vid push till `main`, för taggar och för pull requests. Dependabot föreslår uppdateringar av beroenden varje vecka.
 
 - `src/logic`: ren logik, testas överallt mot facit i `tests/fixtures`.
 - `src/win`: enheter, BLE, tray-ikon, logg och processer.
