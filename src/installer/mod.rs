@@ -148,10 +148,7 @@ fn is_leftover(dir: &Path) -> bool {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    let is_program = |name: &str| {
-        let name = name.trim_end_matches(".new").trim_end_matches(".old");
-        name == APP_EXE || name == UNINSTALL_EXE
-    };
+    let is_program = |name: &str| [APP_EXE, UNINSTALL_EXE].iter().any(|exe| is_version_of(name, exe));
     names.iter().any(|n| is_program(n)) && names.iter().all(|n| is_program(n) || n == "logs")
 }
 
@@ -340,42 +337,76 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 fn replace_files(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
     let result = copy_and_swap(copies);
     for (_, target) in copies {
-        let _ = fs::remove_file(with_suffix(target, ".new"));
-        // En fil som körs går att byta namn på men inte radera. Då tas den bort vid nästa uppdatering.
-        let _ = fs::remove_file(with_suffix(target, ".old"));
+        remove_leftovers_of(target);
     }
     result
 }
 
+/// Tar bort `<fil>.new` och alla `<fil>.<nummer>.old`. En fil som körs går inte att radera, utan tas nästa gång.
+fn remove_leftovers_of(target: &Path) {
+    let (Some(dir), Some(exe)) = (target.parent(), target.file_name()) else {
+        return;
+    };
+    let exe = exe.to_string_lossy();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name != exe && is_version_of(&name, &exe) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Om namnet är programmet självt eller en tillfällig kopia av det.
+fn is_version_of(name: &str, exe: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(exe) else {
+        return false;
+    };
+    let number = suffix.strip_prefix('.').and_then(|s| s.strip_suffix(".old"));
+    suffix.is_empty() || suffix == ".new" || number.is_some_and(|n| n.parse::<u32>().is_ok())
+}
+
 fn copy_and_swap(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
     for (source, target) in copies {
-        fs::copy(source, with_suffix(target, ".new"))
+        // Bara innehållet: fs::copy tar även med märkningen "nedladdad från internet", och då varnar Windows
+        // varje gång den installerade appen startas.
+        fs::read(source)
+            .and_then(|content| fs::write(with_suffix(target, ".new"), content))
             .map_err(|e| format!("Kunde inte kopiera {}: {e}", source.display()))?;
     }
-    let mut swapped = Vec::new();
+    // Ett ledigt namn: en tidigare undanflyttad fil kan fortfarande vara igång.
+    let old_suffix = (1u32..)
+        .map(|n| format!(".{n}.old"))
+        .find(|suffix| copies.iter().all(|(_, target)| !with_suffix(target, suffix).exists()))
+        .unwrap_or_default();
+    let mut done = Vec::new();
     for (_, target) in copies {
-        let old = with_suffix(target, ".old");
-        let had_old = target.exists();
-        let swap = || {
-            if had_old {
-                fs::rename(target, &old)?;
-            }
-            fs::rename(with_suffix(target, ".new"), target)
-        };
-        let result = swap();
-        swapped.push((target, old.clone(), had_old));
-        if let Err(error) = result {
-            for (target, old, had_old) in swapped.iter().rev() {
-                if *had_old && old.exists() {
-                    let _ = fs::rename(old, target);
-                } else if !had_old {
-                    let _ = fs::remove_file(target);
-                }
+        let old = with_suffix(target, &old_suffix);
+        if let Err(error) = swap(target, &old) {
+            for (target, had_old) in done.into_iter().rev() {
+                let _ = if had_old {
+                    fs::rename(with_suffix(target, &old_suffix), target)
+                } else {
+                    fs::remove_file(target)
+                };
             }
             return Err(format!("Kunde inte ersätta {}: {error}", target.display()).into());
         }
+        done.push((target, old.exists()));
     }
     Ok(())
+}
+
+/// Flyttar undan `target` till `old` och byter in den nya filen. Ändrar ingenting vid fel.
+fn swap(target: &Path, old: &Path) -> std::io::Result<()> {
+    let had_old = target.exists();
+    if had_old {
+        fs::rename(target, old)?;
+    }
+    fs::rename(with_suffix(target, ".new"), target).inspect_err(|_| {
+        if had_old {
+            let _ = fs::rename(old, target);
+        }
+    })
 }
 
 fn create_shortcuts(dir: &Path) -> Result<()> {
@@ -550,7 +581,7 @@ mod tests {
         let rest = dir.join("rest");
         fs::create_dir_all(rest.join("logs")).unwrap();
         assert!(validate(&rest).is_err(), "en mapp med bara logs kan vara någon annans");
-        fs::write(rest.join("uninstall.exe.old"), "x").unwrap();
+        fs::write(rest.join("uninstall.exe.42.old"), "x").unwrap();
         assert!(validate(&rest).unwrap().starts_with("Mappen är OK."));
         fs::write(rest.join("installer.exe"), "x").unwrap();
         assert!(validate(&rest).is_err(), "en uppackad zip");
@@ -581,10 +612,37 @@ mod tests {
         assert_eq!(fs::read(path("a")).unwrap(), b"a");
         assert_eq!(fs::read(path("b")).unwrap(), b"b");
 
+        // Märkningen från en nedladdad zip ska inte följa med.
+        fs::write(path("ny1:Zone.Identifier"), "[ZoneTransfer]\r\nZoneId=3").unwrap();
         replace_files(&copies).unwrap();
         assert_eq!(fs::read(path("a")).unwrap(), b"ny1");
+        assert!(fs::read(path("a:Zone.Identifier")).is_err());
         assert_eq!(fs::read(path("b")).unwrap(), b"ny2");
         assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 4, "inga rester");
+    }
+
+    #[test]
+    fn files_in_use_can_be_replaced_repeatedly() {
+        let temp = TempDir::new("running");
+        let target = temp.0.join(UNINSTALL_EXE);
+        // Ett riktigt program som körs, som ett öppet avinstallationsfönster.
+        fs::copy("C:\\Windows\\System32\\ping.exe", &target).unwrap();
+        let mut running = std::process::Command::new(&target)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut results = Vec::new();
+        for content in ["ett", "två", "tre"] {
+            fs::write(temp.0.join("ny"), content).unwrap();
+            let result = replace_files(&[(temp.0.join("ny"), target.clone())]).map_err(|e| e.to_string());
+            results.push((result, fs::read_to_string(&target).unwrap() == content));
+        }
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert_eq!(results, vec![(Ok(()), true); 3]);
+        remove_leftovers_of(&target);
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 2, "bara ny och uninstall.exe");
     }
 
     #[test]

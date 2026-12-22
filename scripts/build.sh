@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Kontrollerar, bygger och paketerar Windows-programmen till dist/ och dist/*.zip.
-# Kräver: sudo apt install mingw-w64 zip, och rustup target add x86_64-pc-windows-gnu
+# Kräver: rustup och sudo apt install mingw-w64 zip
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 

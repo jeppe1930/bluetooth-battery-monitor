@@ -60,7 +60,6 @@ JSON-rader i `<installmapp>\logs\app.log`. Sätt miljövariabeln `BTBATTERY_LOG_
 Rust, byggt från WSL eller Linux för Windows:
 
     sudo apt install mingw-w64 zip
-    rustup target add x86_64-pc-windows-gnu
     scripts/build.sh                                  # kontroller, bygge och zip i dist/
     cargo test --target x86_64-pc-windows-gnu         # testerna på riktig Windows (från WSL)
 

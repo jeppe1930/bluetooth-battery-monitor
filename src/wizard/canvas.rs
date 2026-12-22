@@ -87,7 +87,7 @@ impl Fonts {
     pub fn new(scale: f64) -> Self {
         let create = |face: PCWSTR| {
             FONTS.map(|(_, size, bold)| {
-                let height = -(size * scale).round() as i32;
+                let height = -(size * scale).round_ties_even() as i32;
                 let weight = if bold { FW_BOLD } else { FW_NORMAL };
                 // SAFETY: namnet är en statisk nollavslutad sträng.
                 unsafe {

@@ -24,6 +24,8 @@ pub const TRACK: Color = 0xE5E7EB;
 pub const SIZE: (f64, f64) = (780.0, 520.0);
 /// Luft runt varje textrad, i pixlar oavsett skala.
 const LABEL_PAD: i32 = 3;
+/// Största radlängd, vid 96 DPI.
+const WRAP: f64 = 476.0;
 
 pub const CHECKBOXES: [&str; 3] = [
     "Starta automatiskt när jag loggar in i Windows",
@@ -139,7 +141,7 @@ impl Layout<'_> {
     /// Textrad på nästa lediga plats, med `above` luft ovanför.
     fn label(&mut self, above: f64, font: Font, text: &str, color: Color) {
         let y = self.y + self.s(above);
-        self.y = self.label_at(self.x, y, self.s(480.0), font, text, color).bottom();
+        self.y = self.label_at(self.x, y, self.s(WRAP), font, text, color).bottom();
     }
 
     fn heading(&mut self, title: &str, subtitle: &str) {
@@ -290,10 +292,11 @@ impl Layout<'_> {
         let browse = "Bläddra…";
         let (text_width, text_height) = (self.measure)(Font::Body, browse, i32::MAX / 2);
         let (w, h) = (text_width + 38, text_height + 18);
-        let browse_rect = Rect::new(self.x + self.width - w, y, w, h);
+        let field_height = text_height + 2 * self.s(6.0) + 2 * LABEL_PAD;
+        let browse_rect = Rect::new(self.x + self.width - w, y + (field_height - h) / 2, w, h);
         self.button(browse_rect, browse, Action::Browse, false, true);
-        let field = Rect::new(self.x, y, self.width - w - self.s(8.0), h);
-        self.y = y + h;
+        let field = Rect::new(self.x, y, self.width - w - self.s(8.0), field_height);
+        self.y = y + field_height;
 
         let (message, color) = match view.validation {
             Ok(message) => (message, MUTED),
