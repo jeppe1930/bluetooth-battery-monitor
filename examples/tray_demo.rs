@@ -1,9 +1,12 @@
 //! Trayen med påhittade enheter, för att prova notiser, färger, laddning och lång hover-text.
 //! "Uppdatera nu" går till nästa läge: låg nivå, laddar, över 127 tecken i hover-texten, medel, hög, läsfel,
-//! Bluetooth av, ingen adapter, inga enheter. Inställningarna sparas i en egen nyckel i registret.
+//! Bluetooth av, ingen adapter, inga enheter. Efter 5 sekunder "finns" en ny version.
+//! Inställningarna sparas i en egen nyckel i registret.
 
 #[cfg(windows)]
 fn main() {
+    use std::time::Duration;
+
     use btbattery::logic::{Device, Reading, Status};
     use btbattery::win::{logger, settings::Settings, tray};
 
@@ -30,7 +33,11 @@ fn main() {
     ];
     let mut steps = steps.into_iter().cycle();
     let settings = Settings::at("Software\\BluetoothBatteryMonitorDemo");
-    let run = tray::run(settings.clone(), move |_, _| {
+    let updates = tray::UpdateCheck {
+        delay: Duration::from_secs(5),
+        latest: Box::new(|| Ok(Some("v99.0.0".into()))),
+    };
+    let run = tray::run(settings.clone(), updates, move |_, _| {
         let (status, devices) = steps.next().flatten().ok_or("simulerat läsfel")?;
         Ok(Reading { status, devices })
     });

@@ -4,12 +4,12 @@
 
 #[cfg(windows)]
 fn main() {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use btbattery::logic::airpods::AirPods;
     use btbattery::logic::record::Log;
     use btbattery::logic::{Reading, Status};
-    use btbattery::win::{ble, devices, instance::Instance, logger, settings::Settings, tray};
+    use btbattery::win::{ble, devices, instance::Instance, logger, settings::Settings, tray, update};
 
     let log = logger::setup();
     let Some(_instance) = Instance::acquire() else {
@@ -39,7 +39,11 @@ fn main() {
         let devices = airpods.expand(devices, force, now, log, ble::scan_airpods);
         Ok(Reading { status, devices })
     };
-    if let Err(error) = tray::run(Settings::app(), source) {
+    let updates = tray::UpdateCheck {
+        delay: Duration::from_secs(3 * 60),
+        latest: Box::new(|| update::latest_tag(update::REPOSITORY)),
+    };
+    if let Err(error) = tray::run(Settings::app(), updates, source) {
         log.error("tray_failed", &[("error", error.to_string().into())]);
         std::process::exit(1);
     }

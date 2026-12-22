@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::settings::Settings;
-use super::{Result, logger, register_class};
+use super::{Result, ble, logger, register_class, update};
 use crate::logic::low_battery::{self, LowBattery, THRESHOLDS};
 use crate::logic::record::Log;
 use crate::logic::{Reading, Status, icon, lowest, text};
@@ -36,6 +36,8 @@ const WM_UPDATE: u32 = WM_APP + 2;
 const ID_REFRESH: usize = 1;
 const ID_QUIT: usize = 2;
 const ID_BLUETOOTH_SETTINGS: usize = 3;
+const ID_NEW_VERSION: usize = 4;
+const ID_UPDATE_CHECK: usize = 5;
 /// Plus gränsen i procent.
 const ID_THRESHOLD: usize = 100;
 
@@ -58,6 +60,24 @@ impl Waker {
     }
 }
 
+/// Hur ofta det kontrolleras om ett dygn har gått, och hur snart ett misslyckat försök görs om.
+const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Klick på en notis (NIN_BALLOONUSERCLICK).
+const NOTE_CLICKED: u32 = WM_USER + 5;
+
+/// Hur appen letar efter nya versioner.
+pub struct UpdateCheck {
+    /// Väntan efter start, så att inloggningen inte störs.
+    pub delay: Duration,
+    /// Taggen för den senaste versionen. Anropas på en egen tråd.
+    pub latest: Box<dyn FnMut() -> Result<Option<String>> + Send>,
+}
+
+enum Message {
+    Reading(Update),
+    NewVersion(String),
+}
+
 /// Allt som fönstertråden behöver efter en läsning.
 struct Update {
     level: Option<u8>,
@@ -77,11 +97,14 @@ struct Tray {
     icon: Cell<HICON>,
     tooltip: RefCell<String>,
     menu: RefCell<Vec<String>>,
-    updates: Receiver<Update>,
+    messages: Receiver<Message>,
     waker: Waker,
     status: Cell<Status>,
     settings: Settings,
     threshold: Arc<AtomicU8>,
+    new_version: RefCell<Option<String>>,
+    /// Om den senaste notisen gällde en ny version, så att ett klick på den öppnar nedladdningen.
+    update_note: Cell<bool>,
     menu_open: Cell<bool>,
 }
 
@@ -91,18 +114,22 @@ thread_local! {
 
 /// Kör tills användaren väljer "Avsluta". `source` läser enheterna och anropas på en egen tråd. Dess andra
 /// argument är sant när användaren bett om en uppdatering eller när Bluetooth slagits av eller på.
-pub fn run(settings: Settings, source: impl FnMut(&Waker, bool) -> Result<Reading> + Send + 'static) -> Result<()> {
+pub fn run(
+    settings: Settings,
+    mut updates: UpdateCheck,
+    source: impl FnMut(&Waker, bool) -> Result<Reading> + Send + 'static,
+) -> Result<()> {
     let log = logger::get();
     log.info(
         "app_start",
         &[("refresh_seconds", REFRESH.as_secs().to_owned().cast_signed().into())],
     );
 
-    let (update_tx, updates) = mpsc::channel();
+    let (message_tx, messages) = mpsc::channel();
     let (wake_tx, wakes) = mpsc::channel();
     let waker = Waker(wake_tx);
     // Lever lika länge som processen, så att fönsterproceduren kan hålla en referens.
-    let tray: &'static Tray = Box::leak(Box::new(Tray::new(settings, updates, waker.clone())?));
+    let tray: &'static Tray = Box::leak(Box::new(Tray::new(settings.clone(), messages, waker.clone())?));
     let window = tray.window;
     TRAY.set(Some(tray));
     // SAFETY: fönstret är vårt. Behövs för att få meddelandet även om appen körs med högre behörighet.
@@ -112,13 +139,21 @@ pub fn run(settings: Settings, source: impl FnMut(&Waker, bool) -> Result<Readin
     // HWND får inte flyttas mellan trådar som typ, men PostMessage får anropas från vilken tråd som helst.
     let target = window.0 as usize;
     let threshold = Arc::clone(&tray.threshold);
+    let reading_tx = message_tx.clone();
     thread::Builder::new().name("poller".into()).spawn(move || {
         poll(source, &wakes, &waker, &threshold, |update| {
-            if update_tx.send(update).is_ok() {
-                // SAFETY: ett ogiltigt fönster ger bara ett fel.
-                let _ = unsafe { PostMessageW(Some(HWND(target as *mut c_void)), WM_UPDATE, WPARAM(0), LPARAM(0)) };
-            }
+            post(&reading_tx, target, Message::Reading(update));
         });
+    })?;
+    thread::Builder::new().name("updates".into()).spawn(move || {
+        ble::init_thread();
+        thread::sleep(updates.delay);
+        loop {
+            if let Some(version) = update::check(&settings, &mut updates.latest) {
+                post(&message_tx, target, Message::NewVersion(version));
+            }
+            thread::sleep(UPDATE_INTERVAL);
+        }
     })?;
 
     let mut message = MSG::default();
@@ -132,6 +167,14 @@ pub fn run(settings: Settings, source: impl FnMut(&Waker, bool) -> Result<Readin
     tray.notify_icon(NIM_DELETE, NOTIFY_ICON_DATA_FLAGS(0), |_| {});
     log.info("app_stop", &[]);
     Ok(()) // arbetstråden inväntas inte; den kan vara mitt i en skanning
+}
+
+/// Lämnar över till fönstertråden.
+fn post(sender: &Sender<Message>, window: usize, message: Message) {
+    if sender.send(message).is_ok() {
+        // SAFETY: ett ogiltigt fönster ger bara ett fel.
+        let _ = unsafe { PostMessageW(Some(HWND(window as *mut c_void)), WM_UPDATE, WPARAM(0), LPARAM(0)) };
+    }
 }
 
 fn poll(
@@ -213,7 +256,7 @@ fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
 }
 
 impl Tray {
-    fn new(settings: Settings, updates: Receiver<Update>, waker: Waker) -> Result<Self> {
+    fn new(settings: Settings, messages: Receiver<Message>, waker: Waker) -> Result<Self> {
         let threshold = settings.threshold();
         Ok(Self {
             window: create_window()?,
@@ -222,9 +265,11 @@ impl Tray {
             icon: Cell::new(create_icon(None, low_battery::red_limit(threshold))?),
             tooltip: RefCell::new("Bluetooth Battery Monitor".into()),
             menu: RefCell::new(text::menu_lines(&Reading::default())),
-            updates,
+            messages,
             waker,
             status: Cell::default(),
+            new_version: RefCell::new(update::known(&settings)),
+            update_note: Cell::default(),
             settings,
             threshold: Arc::new(AtomicU8::new(threshold)),
             menu_open: Cell::default(),
@@ -280,14 +325,30 @@ impl Tray {
         self.status.set(update.status);
 
         for (device, message) in update.notes {
-            let sent = self.notify_icon(NIM_MODIFY, NIF_INFO, |data| {
-                data.szInfo = text::fixed_utf16(&message);
-                data.szInfoTitle = text::fixed_utf16(text::NOTIFY_TITLE);
-            });
-            if !sent {
+            self.update_note.set(false);
+            if !self.notify(text::NOTIFY_TITLE, &message) {
                 log.error("notify_failed", &[("device", device.into())]);
             }
         }
+    }
+
+    fn notify(&self, title: &str, message: &str) -> bool {
+        self.notify_icon(NIM_MODIFY, NIF_INFO, |data| {
+            data.szInfo = text::fixed_utf16(message);
+            data.szInfoTitle = text::fixed_utf16(title);
+        })
+    }
+
+    /// Visar den nya versionen i menyn, och en notis första gången.
+    fn show_new_version(&self, version: String) {
+        let notified = self.settings.notified_version().as_deref() == Some(&*version);
+        if !notified && self.notify(text::UPDATE_TITLE, &text::update_notification(&version)) {
+            self.update_note.set(true);
+            if let Err(error) = self.settings.set_notified_version(&version) {
+                logger::get().error("settings_save_failed", &[("error", error.to_string().into())]);
+            }
+        }
+        self.new_version.replace(Some(version));
     }
 
     fn build_menu(&self) -> Result<Menu> {
@@ -300,13 +361,18 @@ impl Tray {
             menu.add(text::MENU_SETTINGS, ID_BLUETOOTH_SETTINGS, true)?;
         }
         menu.add_separator()?;
+        let update_check = self.settings.update_check();
+        if update_check && let Some(version) = &*self.new_version.borrow() {
+            menu.add(&text::menu_new_version(version), ID_NEW_VERSION, true)?;
+        }
         let current = self.threshold.load(Ordering::Relaxed);
         let thresholds = Menu::new()?;
         for percent in THRESHOLDS {
             let id = ID_THRESHOLD + usize::from(percent);
-            thresholds.add_choice(&text::threshold(percent), id, percent == current)?;
+            thresholds.add_choice(&text::threshold(percent), id, MFT_RADIOCHECK, percent == current)?;
         }
         menu.add_submenu(text::MENU_THRESHOLD, thresholds)?;
+        menu.add_choice(text::MENU_UPDATE_CHECK, ID_UPDATE_CHECK, MFT_STRING, update_check)?;
         menu.add(text::MENU_REFRESH, ID_REFRESH, true)?;
         menu.add(text::MENU_QUIT, ID_QUIT, true)?;
         Ok(menu)
@@ -350,9 +416,14 @@ impl Tray {
                 // SAFETY: körs på fönstertråden.
                 unsafe { PostQuitMessage(0) };
             }
-            ID_BLUETOOTH_SETTINGS => {
-                // SAFETY: strängarna är statiska.
-                unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), None, None, SW_SHOWNORMAL) };
+            ID_BLUETOOTH_SETTINGS => open("ms-settings:bluetooth"),
+            ID_NEW_VERSION => open_download(),
+            ID_UPDATE_CHECK => {
+                let on = !self.settings.update_check();
+                log.info("update_check_changed", &[("on", on.into())]);
+                if let Err(error) = self.settings.set_update_check(on) {
+                    log.error("settings_save_failed", &[("error", error.to_string().into())]);
+                }
             }
             _ => {
                 let chosen = THRESHOLDS.iter().find(|&&t| ID_THRESHOLD + usize::from(t) == id);
@@ -374,10 +445,25 @@ impl Tray {
     }
 }
 
+fn open(address: &str) {
+    // SAFETY: strängarna lever under anropet.
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(address), None, None, SW_SHOWNORMAL) };
+}
+
+fn open_download() {
+    open(&format!("https://github.com/{}/releases/latest", update::REPOSITORY));
+}
+
 extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // Referensen kopieras ut, så inget lån är aktivt medan meddelandet hanteras.
     if let Some(tray) = TRAY.with_borrow(|t| *t) {
         match message {
+            WM_TRAY if lparam.0 as u32 == NOTE_CLICKED => {
+                if tray.update_note.get() {
+                    open_download();
+                }
+                return LRESULT(0);
+            }
             WM_TRAY => {
                 if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP)
                     && let Err(error) = tray.open_menu()
@@ -387,8 +473,11 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 return LRESULT(0);
             }
             WM_UPDATE => {
-                while let Ok(update) = tray.updates.try_recv() {
-                    tray.apply(update);
+                while let Ok(message) = tray.messages.try_recv() {
+                    match message {
+                        Message::Reading(update) => tray.apply(update),
+                        Message::NewVersion(version) => tray.show_new_version(version),
+                    }
                 }
                 return LRESULT(0);
             }
@@ -469,13 +558,13 @@ impl Menu {
         })
     }
 
-    /// Ett av flera val där ett är markerat.
-    fn add_choice(&self, label: &str, id: usize, chosen: bool) -> Result<()> {
+    /// En rad som kan vara markerad, med en bock (MFT_STRING) eller punkt (MFT_RADIOCHECK).
+    fn add_choice(&self, label: &str, id: usize, kind: MENU_ITEM_TYPE, chosen: bool) -> Result<()> {
         let label = HSTRING::from(label);
         self.insert(MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
             fMask: MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE,
-            fType: MFT_RADIOCHECK,
+            fType: kind,
             fState: if chosen { MFS_CHECKED } else { MFS_ENABLED },
             wID: id as u32,
             dwTypeData: PWSTR(label.as_ptr().cast_mut()),
@@ -597,9 +686,9 @@ mod tests {
     #[test]
     fn menu_shows_status_and_saves_the_threshold() {
         let settings = settings("menu");
-        let (_updates, updates) = mpsc::channel();
+        let (_messages, messages) = mpsc::channel();
         let (waker, wakes) = mpsc::channel();
-        let tray = Tray::new(settings.clone(), updates, Waker(waker)).unwrap();
+        let tray = Tray::new(settings.clone(), messages, Waker(waker)).unwrap();
         let off = Reading {
             status: Status::Off,
             devices: Vec::new(),
@@ -614,7 +703,8 @@ mod tests {
                 let mark = if choice == chosen { " (vald)" } else { "" };
                 rows.push(format!("  {choice}{mark}"));
             }
-            rows.extend(["Uppdatera nu".into(), "Avsluta".into()]);
+            let update_check = "Sök efter uppdateringar (vald)";
+            rows.extend([update_check, "Uppdatera nu", "Avsluta"].map(str::to_owned));
             rows
         };
         assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("20 %"));
@@ -623,6 +713,17 @@ mod tests {
         assert_eq!(settings.threshold(), 30);
         assert_eq!(wakes.try_recv(), Ok(Wake::Settings));
         assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("30 %"));
+
+        // Redan meddelad, så att testet inte visar en notis.
+        settings.set_notified_version("99.0.0").unwrap();
+        tray.show_new_version("99.0.0".into());
+        let menu = || rows(tray.build_menu().unwrap().0, "");
+        assert!(!tray.update_note.get());
+        assert!(menu().contains(&"Ny version 99.0.0 – hämta".to_owned()));
+        tray.command(ID_UPDATE_CHECK);
+        assert!(!settings.update_check());
+        assert!(menu().contains(&text::MENU_UPDATE_CHECK.to_owned()));
+        assert!(!menu().iter().any(|row| row.starts_with("Ny version")));
         settings.remove().unwrap();
         // SAFETY: fönstret skapades på den här tråden.
         unsafe { DestroyWindow(tray.window) }.unwrap();
@@ -677,7 +778,11 @@ mod tests {
                     devices: vec![Device::new("A", "Test", Some(80))],
                 })
             };
-            run(settings("run"), source).map_err(|e| e.to_string())
+            let updates = UpdateCheck {
+                delay: Duration::from_secs(60),
+                latest: Box::new(|| Ok(None)),
+            };
+            run(settings("run"), updates, source).map_err(|e| e.to_string())
         });
         assert!(!read_rx.recv_timeout(Duration::from_secs(10)).unwrap());
 

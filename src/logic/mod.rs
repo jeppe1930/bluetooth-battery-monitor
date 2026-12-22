@@ -9,6 +9,7 @@ pub mod paths;
 pub mod pnp;
 pub mod record;
 pub mod text;
+pub mod update;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

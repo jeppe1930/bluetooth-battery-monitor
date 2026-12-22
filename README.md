@@ -53,6 +53,9 @@ Något av följande tar bort allt (program, autostart, genvägar, inställningar
 - **Andras AirPods:** bara AirPods som är parade med datorn visas, och bara annonser från samma modell med stark
   signal (minst -75 dBm) används. Adressen i annonserna är slumpad, så någon annans AirPods av exakt samma modell
   kan inte skiljas från dina om de är närmare än dina egna.
+- **Uppdateringar:** en gång per dygn frågar appen GitHub om det finns en nyare version. Då visas en notis (en gång per
+  version) och en rad i menyn, som öppnar nedladdningssidan. Ingenting hämtas eller installeras automatiskt, och
+  inget om dig eller dina enheter skickas. Stäng av med "Sök efter uppdateringar" i menyn.
 - **En instans:** en andra start avslutas direkt (named mutex), så du får aldrig två ikoner.
 - **Installationen är atomisk:** vid fel ångras allt som ändrats (mapp, autostart, registerpost, genvägar).
   Vid en uppdatering kopieras de nya filerna först och byts sedan in tillsammans, och en gammal mapp tas bort
@@ -79,4 +82,5 @@ tester, även på Windows, vid push till `main`, för taggar och för pull reque
 - `src/installer` och `src/wizard`: installationen och dess fönster.
 - `examples/tray_demo.rs` och `examples/wizard_demo.rs` visar gränssnittet med påhittade data.
 
-En tagg `vX.Y.Z` som stämmer med versionen i `Cargo.toml` skapar en release på GitHub.
+Ny version: höj `version` i `Cargo.toml`, bygg, committa och pusha en tagg `vX.Y.Z` med samma nummer. När testerna gått
+igenom skapar GitHub en release, och installerade appar säger till inom ett dygn.

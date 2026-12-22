@@ -6,6 +6,10 @@ use super::Result;
 use crate::logic::low_battery::DEFAULT_THRESHOLD;
 
 const THRESHOLD: &str = "LowBatteryThreshold";
+const UPDATE_CHECK: &str = "CheckForUpdates";
+const LAST_UPDATE_CHECK: &str = "LastUpdateCheck";
+const LATEST_VERSION: &str = "LatestVersion";
+const NOTIFIED_VERSION: &str = "NotifiedVersion";
 
 #[derive(Clone)]
 pub struct Settings {
@@ -36,6 +40,40 @@ impl Settings {
 
     pub fn set_threshold(&self, value: u8) -> Result<()> {
         Ok(CURRENT_USER.create(&self.key)?.set_u32(THRESHOLD, value.into())?)
+    }
+
+    /// Om appen får leta efter nya versioner. På från början.
+    pub fn update_check(&self) -> bool {
+        let key = CURRENT_USER.open(&self.key);
+        key.and_then(|key| key.get_u32(UPDATE_CHECK)).unwrap_or(1) != 0
+    }
+
+    pub fn set_update_check(&self, on: bool) -> Result<()> {
+        Ok(CURRENT_USER.create(&self.key)?.set_u32(UPDATE_CHECK, on.into())?)
+    }
+
+    /// Senaste lyckade kontrollen, i sekunder sedan 1970.
+    pub fn last_update_check(&self) -> Option<u64> {
+        CURRENT_USER.open(&self.key).ok()?.get_u64(LAST_UPDATE_CHECK).ok()
+    }
+
+    pub fn latest_version(&self) -> Option<String> {
+        CURRENT_USER.open(&self.key).ok()?.get_string(LATEST_VERSION).ok()
+    }
+
+    pub fn set_update_checked(&self, now: u64, latest: Option<&str>) -> Result<()> {
+        let key = CURRENT_USER.create(&self.key)?;
+        key.set_string(LATEST_VERSION, latest.unwrap_or_default())?;
+        Ok(key.set_u64(LAST_UPDATE_CHECK, now)?)
+    }
+
+    /// Versionen som användaren redan fått en notis om.
+    pub fn notified_version(&self) -> Option<String> {
+        CURRENT_USER.open(&self.key).ok()?.get_string(NOTIFIED_VERSION).ok()
+    }
+
+    pub fn set_notified_version(&self, version: &str) -> Result<()> {
+        Ok(CURRENT_USER.create(&self.key)?.set_string(NOTIFIED_VERSION, version)?)
     }
 
     pub fn remove(&self) -> Result<()> {

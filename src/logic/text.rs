@@ -9,6 +9,17 @@ pub const MENU_QUIT: &str = "Avsluta";
 pub const MENU_THRESHOLD: &str = "Varna vid";
 pub const MENU_SETTINGS: &str = "Öppna Bluetooth-inställningar";
 
+pub const MENU_UPDATE_CHECK: &str = "Sök efter uppdateringar";
+pub const UPDATE_TITLE: &str = "Ny version";
+
+pub fn menu_new_version(version: &str) -> String {
+    format!("Ny version {version} – hämta")
+}
+
+pub fn update_notification(version: &str) -> String {
+    format!("Bluetooth Battery Monitor {version} finns. Klicka här för att hämta den.")
+}
+
 /// Förklaringen som visas när allt inte fungerar.
 pub fn status(status: Status) -> Option<&'static str> {
     match status {

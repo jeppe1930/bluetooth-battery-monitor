@@ -8,6 +8,7 @@ pub mod logger;
 pub mod process;
 pub mod settings;
 pub mod tray;
+pub mod update;
 
 use windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS;
 use windows::Win32::UI::WindowsAndMessaging::{RegisterClassExW, WNDCLASSEXW};
