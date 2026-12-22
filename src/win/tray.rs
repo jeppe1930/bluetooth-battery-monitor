@@ -18,13 +18,15 @@ use windows::Win32::UI::Shell::{
     NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{BOOL, HSTRING, PWSTR, w};
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::{Result, logger};
 use crate::logic::low_battery::LowBattery;
 use crate::logic::record::Log;
 use crate::logic::{Device, icon, lowest, text};
 
+/// Installern hittar en körande app via fönsterklassen.
+pub const WINDOW_CLASS: PCWSTR = w!("BluetoothBatteryMonitorTray");
 const REFRESH: Duration = Duration::from_secs(60);
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_UPDATE: u32 = WM_APP + 2;
@@ -305,7 +307,7 @@ fn create_window() -> Result<HWND> {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance,
-            lpszClassName: w!("BluetoothBatteryMonitorTray"),
+            lpszClassName: WINDOW_CLASS,
             ..Default::default()
         };
         if RegisterClassExW(&class) == 0 {

@@ -1,6 +1,8 @@
 pub mod advert;
 pub mod airpods;
+pub mod cli;
 pub mod icon;
+pub mod logo;
 pub mod low_battery;
 pub mod packet;
 pub mod paths;

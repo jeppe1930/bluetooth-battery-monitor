@@ -1,0 +1,569 @@
+//! Installation och avinstallation per användare (ingen administratör behövs).
+//!
+//! Installationen kopierar programmen, lägger till autostart (HKCU Run), Startmeny-genvägar och en post i
+//! "Appar och funktioner". Misslyckas något återställs allt som hunnit ändras.
+
+mod registry;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::logic::cli::{self, Args};
+use crate::logic::paths;
+use crate::logic::record::{Log, Value};
+use crate::win::{Result, files, logger, process};
+use crate::wizard::{self, Backend, Mode, Options};
+
+pub const APP_ID: &str = "BluetoothBatteryMonitor";
+pub const APP_NAME: &str = "Bluetooth Battery Monitor";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const APP_EXE: &str = "BluetoothBatteryMonitor.exe";
+/// Installern får ett eget namn i installationsmappen. Då kan mappen som den distribueras i aldrig tas för en
+/// installation, vilket annars skulle göra att avinstallationen raderade t.ex. Hämtade filer.
+const UNINSTALL_EXE: &str = "uninstall.exe";
+/// Båda programmen och fyra fulla loggfiler.
+const APP_MB: u64 = 4;
+const MIN_FREE_MB: u64 = 20;
+
+/// Installerns ingång. Returnerar processens exitkod.
+pub fn main() -> i32 {
+    let args = match cli::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(message) => {
+            let _ = writeln!(std::io::stderr(), "{message}\n\n{}", cli::HELP);
+            return 2;
+        }
+    };
+    if args.help {
+        let _ = write!(std::io::stdout(), "{}", cli::HELP);
+        return 0;
+    }
+    let log = logger::setup();
+    log.info(
+        "installer_start",
+        &[("uninstall", args.uninstall.into()), ("silent", args.silent.into())],
+    );
+    files::init_com();
+
+    if !args.silent {
+        let mode = if args.uninstall { Mode::Uninstall } else { Mode::Install };
+        return match wizard::run(mode, Installer) {
+            Ok(code) => code,
+            Err(error) => {
+                log.error("wizard_failed", &[("error", error.to_string().into())]);
+                1
+            }
+        };
+    }
+    match run_silent(args) {
+        Ok(()) => 0,
+        Err(error) => {
+            log.error("silent_failed", &[("error", error.to_string().into())]);
+            let _ = writeln!(std::io::stderr(), "{error}");
+            1
+        }
+    }
+}
+
+fn run_silent(args: Args) -> Result<()> {
+    let step = |message: &str| {
+        logger::get().info("step", &[("step", message.into())]);
+        let _ = writeln!(std::io::stdout(), "{message}");
+    };
+    let chosen = args.dir.as_deref().map(normalize_dir);
+    if args.uninstall {
+        let Some(dir) = installed_dir().or(chosen) else {
+            step("Ingen installation hittades");
+            return Ok(());
+        };
+        return uninstall(&dir, &step);
+    }
+    let options = Options {
+        dir: chosen
+            .or_else(installed_dir)
+            .unwrap_or_else(default_dir)
+            .to_string_lossy()
+            .into_owned(),
+        autostart: !args.no_autostart,
+        shortcuts: !args.no_shortcuts,
+        start_now: !args.no_start,
+    };
+    install(&options, &step)
+}
+
+/// Kopplar wizarden till den riktiga installationen.
+struct Installer;
+
+impl Backend for Installer {
+    fn installed_dir(&self) -> Option<String> {
+        installed_dir().map(|d| d.to_string_lossy().into_owned())
+    }
+    fn default_dir(&self) -> String {
+        default_dir().to_string_lossy().into_owned()
+    }
+    fn validate(&self, dir: &str) -> std::result::Result<String, String> {
+        validate_dir(dir)
+    }
+    fn is_app_dir(&self, dir: &Path) -> bool {
+        is_app_dir(dir)
+    }
+    fn log_dir(&self) -> PathBuf {
+        logger::log_dir()
+    }
+    fn install(&self, options: &Options, step: &dyn Fn(&str)) -> Result<()> {
+        install(options, step)
+    }
+    fn uninstall(&self, step: &dyn Fn(&str)) -> Result<()> {
+        let dir = installed_dir().ok_or("Ingen installation hittades")?;
+        uninstall(&dir, step)
+    }
+}
+
+// ---------------------------------------------------------------- mappar
+
+fn env_dir(name: &str) -> PathBuf {
+    std::env::var_os(name).map(PathBuf::from).unwrap_or_default()
+}
+
+fn default_dir() -> PathBuf {
+    env_dir("LOCALAPPDATA").join("Programs").join(APP_ID)
+}
+
+fn start_menu_dir() -> PathBuf {
+    env_dir("APPDATA")
+        .join("Microsoft\\Windows\\Start Menu\\Programs")
+        .join(APP_NAME)
+}
+
+fn is_app_dir(dir: &Path) -> bool {
+    dir.join(APP_EXE).is_file() && dir.join(UNINSTALL_EXE).is_file()
+}
+
+fn installed_dir() -> Option<PathBuf> {
+    registry::install_location().filter(|dir| is_app_dir(dir))
+}
+
+fn normalize_dir(text: &str) -> PathBuf {
+    paths::normalize_dir(text, |name| std::env::var(name).ok())
+        .to_string()
+        .into()
+}
+
+/// Kontrollerar vald installationsmapp. Både Ok och Err är ett meddelande till användaren.
+fn validate_dir(text: &str) -> std::result::Result<String, String> {
+    if text.trim().is_empty() {
+        return Err("Ange en mapp.".into());
+    }
+    let parsed = paths::normalize_dir(text, |name| std::env::var(name).ok());
+    if !parsed.is_absolute() {
+        return Err("Ange en fullständig sökväg, t.ex. C:\\Appar\\BluetoothBatteryMonitor.".into());
+    }
+    if !Path::new(&format!("{}\\", parsed.drive)).exists() {
+        return Err(format!("Enheten {} finns inte.", parsed.drive));
+    }
+    const NO_ACCESS: &str = "Du saknar skrivrättighet till den här platsen.";
+    let dir = PathBuf::from(parsed.to_string());
+    let exists = dir.exists();
+    if exists {
+        if !dir.is_dir() {
+            return Err("Sökvägen pekar på en fil.".into());
+        }
+        let mut entries = fs::read_dir(&dir).map_err(|_| NO_ACCESS)?;
+        if entries.next().is_some() && !is_app_dir(&dir) {
+            return Err("Mappen innehåller andra filer. Välj en tom mapp eller en ny undermapp.".into());
+        }
+    }
+    let anchor = dir.ancestors().find(|d| d.exists()).unwrap_or(&dir);
+    if !files::can_create_in(anchor, !exists) {
+        return Err(NO_ACCESS.into());
+    }
+    let free = files::free_bytes(anchor).map_err(|_| NO_ACCESS)?;
+    if free < MIN_FREE_MB << 20 {
+        return Err(format!("För lite ledigt diskutrymme (minst {MIN_FREE_MB} MB behövs)."));
+    }
+    if is_app_dir(&dir) {
+        return Ok("Befintlig installation hittad. Den uppdateras.".into());
+    }
+    let free_gb = free as f64 / f64::from(1 << 30);
+    Ok(format!(
+        "Mappen är OK. Appen behöver cirka {APP_MB} MB och du har {free_gb:.1} GB ledigt."
+    ))
+}
+
+// ---------------------------------------------------------------- installation
+
+/// Vad installationen ändrat och vad som gällde innan, så att allt kan återställas.
+#[derive(Default)]
+struct Changes {
+    /// Tidigare autostart-värde (None = fanns inte).
+    autostart: Option<Option<String>>,
+    /// Tidigare innehåll i avinstallationsposten (None = fanns inte).
+    registration: Option<Option<registry::Values>>,
+    shortcuts: bool,
+    /// Tidigare installation i en annan mapp, när appen flyttas.
+    previous: Option<PathBuf>,
+}
+
+impl Changes {
+    fn names(&self) -> Value {
+        let mut names = Vec::new();
+        for (changed, name) in [
+            (self.registration.is_some(), "key"),
+            (self.shortcuts, "menu"),
+            (self.autostart.is_some(), "run"),
+        ] {
+            if changed {
+                names.push(name);
+            }
+        }
+        names.into()
+    }
+}
+
+fn install(options: &Options, step: &dyn Fn(&str)) -> Result<()> {
+    let log = logger::get();
+    let dir = normalize_dir(&options.dir);
+    log.info(
+        "install_start",
+        &[
+            ("dir", dir.to_string_lossy().as_ref().into()),
+            ("autostart", options.autostart.into()),
+            ("shortcuts", options.shortcuts.into()),
+        ],
+    );
+    validate_dir(&options.dir)?;
+
+    let fresh = !is_app_dir(&dir);
+    let mut changes = Changes::default();
+    let Err(error) = install_steps(&dir, options, step, &mut changes) else {
+        log.info("install_done", &[("dir", dir.to_string_lossy().as_ref().into())]);
+        return Ok(());
+    };
+    log.error(
+        "install_failed",
+        &[
+            ("fresh", fresh.into()),
+            ("changes", changes.names()),
+            ("error", error.to_string().into()),
+        ],
+    );
+    if !fresh {
+        return Err(error); // programfilerna byts allt eller inget, så den tidigare versionen fungerar
+    }
+    rollback(&dir, changes);
+    Err(format!("{error}\n\nÄndringarna har ångrats.").into())
+}
+
+fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &mut Changes) -> Result<()> {
+    let app = dir.join(APP_EXE);
+    let uninstaller = dir.join(UNINSTALL_EXE);
+
+    step("Stänger körande instans");
+    process::stop(&app)?;
+    changes.previous = installed_dir().filter(|previous| !files::same(previous, dir));
+
+    step("Kopierar filer");
+    fs::create_dir_all(dir).map_err(|e| format!("Kunde inte skapa {}: {e}", dir.display()))?;
+    let source = process::exe_dir();
+    if !files::same(&source, dir) {
+        replace_files(&[
+            (source.join(APP_EXE), app.clone()),
+            (std::env::current_exe()?, uninstaller.clone()),
+        ])?;
+    }
+
+    let old_autostart = registry::autostart();
+    if options.autostart {
+        step("Aktiverar autostart");
+        changes.autostart = Some(old_autostart);
+        registry::set_autostart(Some(&quoted(&app)))?;
+    } else if old_autostart.is_some() {
+        changes.autostart = Some(old_autostart);
+        registry::set_autostart(None)?;
+    }
+
+    if options.shortcuts {
+        step("Skapar genvägar i Startmenyn");
+        changes.shortcuts = true;
+        create_shortcuts(dir)?;
+    }
+
+    step("Registrerar i Appar och funktioner");
+    changes.registration = Some(registry::registration());
+    registry::register(dir, &format!("{} --uninstall", quoted(&uninstaller)))?;
+
+    if let Some(previous) = &changes.previous {
+        // Den gamla installationen rörs först nu, när den nya är klar.
+        step("Tar bort tidigare installation");
+        if let Err(error) = process::stop(&previous.join(APP_EXE)).and_then(|()| schedule_delete(previous)) {
+            logger::get().warning("remove_previous_failed", &[("error", error.to_string().into())]);
+        }
+    }
+
+    if options.start_now {
+        step("Startar appen");
+        if let Err(error) = process::start_detached(&app, dir) {
+            // Installationen är klar även om appen inte gick att starta just nu.
+            logger::get().error("start_failed", &[("error", error.to_string().into())]);
+        }
+    }
+    Ok(())
+}
+
+fn quoted(path: &Path) -> String {
+    format!("\"{}\"", path.display())
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// Kopierar alla filer först och byter sedan in dem. Vid fel ligger de gamla filerna kvar.
+fn replace_files(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let result = copy_and_swap(copies);
+    for (_, target) in copies {
+        let _ = fs::remove_file(with_suffix(target, ".new"));
+        // En fil som körs går att byta namn på men inte radera. Då tas den bort vid nästa uppdatering.
+        let _ = fs::remove_file(with_suffix(target, ".old"));
+    }
+    result
+}
+
+fn copy_and_swap(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (source, target) in copies {
+        fs::copy(source, with_suffix(target, ".new"))
+            .map_err(|e| format!("Kunde inte kopiera {}: {e}", source.display()))?;
+    }
+    let mut swapped = Vec::new();
+    for (_, target) in copies {
+        let old = with_suffix(target, ".old");
+        let had_old = target.exists();
+        let swap = || {
+            if had_old {
+                fs::rename(target, &old)?;
+            }
+            fs::rename(with_suffix(target, ".new"), target)
+        };
+        let result = swap();
+        swapped.push((target, old.clone(), had_old));
+        if let Err(error) = result {
+            for (target, old, had_old) in swapped.iter().rev() {
+                if *had_old && old.exists() {
+                    let _ = fs::rename(old, target);
+                } else if !had_old {
+                    let _ = fs::remove_file(target);
+                }
+            }
+            return Err(format!("Kunde inte ersätta {}: {error}", target.display()).into());
+        }
+    }
+    Ok(())
+}
+
+fn create_shortcuts(dir: &Path) -> Result<()> {
+    let menu = start_menu_dir();
+    for (name, target, arguments) in [
+        (format!("{APP_NAME}.lnk"), APP_EXE, ""),
+        (format!("Avinstallera {APP_NAME}.lnk"), UNINSTALL_EXE, "--uninstall"),
+    ] {
+        files::create_shortcut(&menu.join(&name), &dir.join(target), arguments, dir)
+            .map_err(|e| format!("Kunde inte skapa genväg {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+fn rollback(dir: &Path, changes: Changes) {
+    let log = logger::get();
+    log.warning(
+        "rollback_start",
+        &[
+            ("dir", dir.to_string_lossy().as_ref().into()),
+            ("changes", changes.names()),
+        ],
+    );
+    let warn = |msg: &str, result: Result<()>| {
+        if let Err(error) = result {
+            log.warning(msg, &[("error", error.to_string().into())]);
+        }
+    };
+    warn("rollback_stop_failed", process::stop(&dir.join(APP_EXE)));
+    if let Some(old) = changes.autostart {
+        warn("rollback_run_value_failed", registry::set_autostart(old.as_deref()));
+    }
+    if let Some(old) = changes.registration {
+        warn("rollback_uninstall_key_failed", registry::restore_registration(old));
+    }
+    if changes.shortcuts {
+        match &changes.previous {
+            // Genvägarna tillhör den äldre installationen, som finns kvar.
+            Some(previous) => warn("rollback_shortcuts_failed", create_shortcuts(previous)),
+            None => {
+                let _ = fs::remove_dir_all(start_menu_dir());
+            }
+        }
+    }
+    if fs::remove_dir_all(dir).is_err() && dir.exists() {
+        warn("rollback_delete_failed", schedule_remove(dir));
+    }
+    log.info("rollback_done", &[]);
+}
+
+// ---------------------------------------------------------------- avinstallation
+
+fn uninstall(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
+    let log = logger::get();
+    log.info("uninstall_start", &[("dir", dir.to_string_lossy().as_ref().into())]);
+    step("Stänger körande instans");
+    process::stop(&dir.join(APP_EXE))?;
+
+    step("Tar bort autostart");
+    registry::set_autostart(None)?;
+
+    step("Tar bort genvägar");
+    let _ = fs::remove_dir_all(start_menu_dir());
+
+    step("Tar bort registerpost");
+    registry::restore_registration(None)?;
+
+    step("Tar bort programfiler");
+    schedule_delete(dir)?;
+    log.info("uninstall_done", &[]);
+    Ok(())
+}
+
+/// Raderar en installationsmapp, men aldrig en mapp som inte är vår.
+fn schedule_delete(dir: &Path) -> Result<()> {
+    if !is_app_dir(dir) {
+        logger::get().warning(
+            "skip_remove_dir",
+            &[
+                ("dir", dir.to_string_lossy().as_ref().into()),
+                ("reason", "inte en appmapp".into()),
+            ],
+        );
+        return Ok(());
+    }
+    schedule_remove(dir)
+}
+
+/// Raderar mappen i en egen process med omförsök, eftersom filer kan vara låsta.
+fn schedule_remove(dir: &Path) -> Result<()> {
+    // Körs vi själva inifrån mappen måste vi avslutas först, hur länge fönstret än är öppet.
+    let wait_for = files::same(&process::exe_dir(), dir).then(std::process::id);
+    process::powershell_detached(&delete_script(dir, wait_for))?;
+    logger::get().info("delete_scheduled", &[("dir", dir.to_string_lossy().as_ref().into())]);
+    Ok(())
+}
+
+fn delete_script(dir: &Path, wait_for: Option<u32>) -> String {
+    let wait = wait_for.map_or(String::new(), |pid| {
+        format!("Wait-Process -Id {pid} -ErrorAction SilentlyContinue;")
+    });
+    format!(
+        "$d='{dir}';{wait}for($i=0;$i -lt 15;$i++){{\
+         if((Get-ItemProperty 'HKCU:\\{key}' -ErrorAction SilentlyContinue).InstallLocation -eq $d){{break}};\
+         Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue;\
+         if(-not(Test-Path -LiteralPath $d)){{break}};Start-Sleep 2}}",
+        dir = dir.display().to_string().replace('\'', "''"),
+        key = registry::UNINSTALL_KEY, // installerad på nytt under tiden? Då rörs mappen inte
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("btbattery-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn validate(path: &Path) -> std::result::Result<String, String> {
+        validate_dir(&path.display().to_string())
+    }
+
+    #[test]
+    fn validation() {
+        let temp = TempDir::new("validate");
+        let dir = &temp.0;
+        assert_eq!(validate_dir("  ").unwrap_err(), "Ange en mapp.");
+        assert!(
+            validate_dir("relativ\\mapp")
+                .unwrap_err()
+                .starts_with("Ange en fullständig sökväg")
+        );
+        assert!(
+            validate(dir)
+                .unwrap()
+                .starts_with("Mappen är OK. Appen behöver cirka 4 MB")
+        );
+        assert!(
+            validate(&dir.join("ny\\undermapp"))
+                .unwrap()
+                .starts_with("Mappen är OK.")
+        );
+        fs::write(dir.join("annat.txt"), "x").unwrap();
+        assert!(validate(dir).unwrap_err().starts_with("Mappen innehåller andra filer."));
+        assert_eq!(
+            validate(&dir.join("annat.txt")).unwrap_err(),
+            "Sökvägen pekar på en fil."
+        );
+        assert!(
+            validate_dir("C:\\Windows\\System32\\btbattery")
+                .unwrap_err()
+                .starts_with("Du saknar skrivrättighet")
+        );
+        fs::write(dir.join(APP_EXE), "x").unwrap();
+        assert!(
+            validate(dir).is_err(),
+            "bara appen räcker inte, det kan vara en uppackad zip"
+        );
+        fs::write(dir.join(UNINSTALL_EXE), "x").unwrap();
+        assert_eq!(validate(dir).unwrap(), "Befintlig installation hittad. Den uppdateras.");
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_old_files() {
+        let temp = TempDir::new("replace");
+        let path = |name: &str| temp.0.join(name);
+        for name in ["ny1", "ny2", "a", "b"] {
+            fs::write(path(name), name).unwrap();
+        }
+        let copies = [(path("ny1"), path("a")), (path("ny2"), path("b"))];
+
+        // Andra filen är öppen utan delning och går varken att byta namn på eller ersätta.
+        use std::os::windows::fs::OpenOptionsExt;
+        let locked = fs::OpenOptions::new().read(true).share_mode(0).open(path("b")).unwrap();
+        assert!(replace_files(&copies).is_err());
+        drop(locked);
+        assert_eq!(fs::read(path("a")).unwrap(), b"a");
+        assert_eq!(fs::read(path("b")).unwrap(), b"b");
+
+        replace_files(&copies).unwrap();
+        assert_eq!(fs::read(path("a")).unwrap(), b"ny1");
+        assert_eq!(fs::read(path("b")).unwrap(), b"ny2");
+        assert_eq!(fs::read_dir(&temp.0).unwrap().count(), 4, "inga rester");
+    }
+
+    #[test]
+    fn delete_script_escapes_and_waits() {
+        let script = delete_script(Path::new("C:\\Jespers' app"), Some(42));
+        assert!(script.starts_with("$d='C:\\Jespers'' app';Wait-Process -Id 42 "));
+        assert!(!delete_script(Path::new("C:\\x"), None).contains("Wait-Process"));
+    }
+}

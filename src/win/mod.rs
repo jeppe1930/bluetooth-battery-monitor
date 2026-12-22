@@ -1,7 +1,8 @@
-//! Windows-lagret. All `unsafe` för tray-appen finns här.
+//! Windows-lagret.
 
 pub mod ble;
 pub mod devices;
+pub mod files;
 pub mod instance;
 pub mod logger;
 pub mod process;

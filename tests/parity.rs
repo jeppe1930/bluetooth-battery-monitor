@@ -9,7 +9,7 @@ use btbattery::logic::airpods::AirPods;
 use btbattery::logic::low_battery::LowBattery;
 use btbattery::logic::packet::{PodLevels, parse_packet};
 use btbattery::logic::record::{Field, Level, Log, Value as Field_, format_line};
-use btbattery::logic::{Device, Kind, icon, lowest, paths, text};
+use btbattery::logic::{Device, Kind, icon, logo, lowest, paths, text};
 use serde_json::{Value, json};
 
 fn path(name: &str) -> PathBuf {
@@ -164,20 +164,32 @@ fn install_paths() {
     }
 }
 
+fn read_png(name: &str) -> (usize, Vec<u8>) {
+    let file = BufReader::new(File::open(path(name)).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    (info.width as usize, pixels)
+}
+
+#[test]
+fn logo_is_pixel_identical() {
+    for size in [44, 66] {
+        assert_eq!((size, logo::draw(size).rgba), read_png(&format!("logo{size}.png")));
+    }
+}
+
 #[test]
 fn icons_are_pixel_identical() {
     for size in [64, 32] {
-        let file = BufReader::new(File::open(path(&format!("icons{size}.png"))).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut sheet = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut sheet).unwrap();
-        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let (width, sheet) = read_png(&format!("icons{size}.png"));
 
         for i in 0..=101 {
             let level = (i > 0).then(|| (i - 1) as u8);
             let image = icon::draw_scaled(level, size);
             for y in 0..size {
-                let start = ((i / 17 * size + y) * info.width as usize + i % 17 * size) * 4;
+                let start = ((i / 17 * size + y) * width + i % 17 * size) * 4;
                 let expected = &sheet[start..start + size * 4];
                 let actual = &image.rgba[y * size * 4..][..size * 4];
                 assert_eq!(actual, expected, "nivå {level:?}, storlek {size}, rad {y}");
