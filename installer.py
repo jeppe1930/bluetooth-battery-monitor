@@ -11,16 +11,18 @@ autostart (HKCU Run), Startmeny-genvägar och en post i "Appar och funktioner".
 
 import argparse
 import os
-import queue
 import shutil
 import subprocess
 import sys
-import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 APP_ID = "BluetoothBatteryMonitor"
 APP_NAME = "Bluetooth Battery Monitor"
 APP_VERSION = "1.0.0"
+INSTALL_STEPS = 8  # övre uppskattning för förloppsindikatorn
+UNINSTALL_STEPS = 5
+MIN_FREE_BYTES = 200 * 1024 * 1024
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "src"))
 
@@ -39,6 +41,7 @@ _LAUNCHER = (
     "from btbattery.__main__ import main\n"
     "main()\n"
 )
+_COPIED_FILES = ("requirements.txt", "installer.py", "wizard.py")
 
 
 class InstallError(Exception):
@@ -70,6 +73,54 @@ def installed_dir() -> Path | None:
         return None
     path = Path(value)
     return path if is_app_dir(path) else None
+
+
+def normalize_dir(text: str) -> Path:
+    return Path(os.path.expandvars(text.strip().strip('"')))
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
+def _is_under(child: Path, parent: Path) -> bool:
+    c, p = os.path.normcase(os.path.abspath(child)), os.path.normcase(os.path.abspath(parent))
+    return c == p or c.startswith(p + os.sep)
+
+
+def _is_store_python() -> bool:
+    return "WindowsApps" in str(getattr(sys, "_base_executable", sys.executable))
+
+
+def validate_dir(text: str) -> tuple[bool, str]:
+    """Kontrollerar vald installationsmapp. Returnerar (ok, meddelande)."""
+    if not text.strip():
+        return False, "Ange en mapp."
+    path = normalize_dir(text)
+    if not path.is_absolute() or not path.drive:
+        return False, "Ange en fullständig sökväg, t.ex. C:\\Appar\\BluetoothBatteryMonitor."
+    if not Path(path.drive + "\\").exists():
+        return False, f"Enheten {path.drive} finns inte."
+    if path.exists():
+        if not path.is_dir():
+            return False, "Sökvägen pekar på en fil."
+        if any(path.iterdir()) and not is_app_dir(path):
+            return False, "Mappen innehåller andra filer. Välj en tom mapp eller en ny undermapp."
+    if _is_store_python():
+        appdata = [Path(os.environ[v]) for v in ("APPDATA", "LOCALAPPDATA") if v in os.environ]
+        if any(_is_under(path, a) for a in appdata) and not _is_under(path, default_dir().parent):
+            return False, "Välj en mapp utanför AppData (förutom AppData\\Local\\Programs). Windows döljer annars filerna för appen."
+    anchor = path
+    while not anchor.exists() and anchor != anchor.parent:
+        anchor = anchor.parent
+    if not os.access(anchor, os.W_OK):
+        return False, "Du saknar skrivrättighet till den här platsen."
+    free = shutil.disk_usage(anchor).free
+    if free < MIN_FREE_BYTES:
+        return False, "För lite ledigt diskutrymme (minst 200 MB behövs)."
+    if is_app_dir(path):
+        return True, "Befintlig installation hittad. Den uppdateras."
+    return True, f"Mappen är OK. Appen behöver cirka 60 MB och du har {free / 1024**3:.1f} GB ledigt."
 
 
 def _ps_quote(text: str) -> str:
@@ -108,6 +159,25 @@ def stop_running(app_dir: Path) -> None:
         log.warning("stop_running_failed", extra={"stderr": proc.stderr.strip()})
 
 
+def _schedule_delete(app_dir: Path) -> None:
+    """Raderar en appmapp i en egen process med omförsök (filer kan vara låsta tills vi avslutat)."""
+    if not is_app_dir(app_dir):
+        log.warning("skip_remove_dir", extra={"dir": str(app_dir), "reason": "inte en appmapp"})
+        return
+    cleanup = (
+        f"$d={_ps_quote(str(app_dir))};"
+        "for($i=0;$i -lt 15;$i++){Start-Sleep 2;Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $d;"
+        "if(-not(Test-Path $d)){break}}"
+    )
+    cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cleanup]
+    flags = _NO_WINDOW | 0x00000200  # + CREATE_NEW_PROCESS_GROUP (DETACHED_PROCESS dödar PowerShell)
+    try:
+        subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)  # CREATE_BREAKAWAY_FROM_JOB
+    except OSError:
+        subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    log.info("delete_scheduled", extra={"dir": str(app_dir)})
+
+
 def _make_shortcut(lnk: Path, target: Path, args: str, workdir: Path) -> None:
     # Allt som rör Startmenyn (Roaming) görs via PowerShell: Microsoft Store-Python
     # omdirigerar nämligen sina egna skrivningar under AppData till ett privat paketområde.
@@ -129,28 +199,35 @@ def install(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, st
     import winreg
 
     log.info("install_start", extra={"dir": str(app_dir), "autostart": autostart, "shortcuts": shortcuts})
-    if app_dir.exists() and any(app_dir.iterdir()) and not is_app_dir(app_dir):
-        raise InstallError(f"{app_dir} finns redan och är inte en tidigare installation. Välj en annan mapp.")
+    ok, message = validate_dir(str(app_dir))
+    if not ok:
+        raise InstallError(message)
 
     step("Stänger körande instans")
     stop_running(app_dir)
+    previous = installed_dir()
+    if previous is not None and not _same(previous, app_dir):
+        # Appen flyttas till en ny mapp: ta bort den gamla så inget blir kvar.
+        step("Tar bort tidigare installation")
+        stop_running(previous)
+        _schedule_delete(previous)
 
     step("Kopierar filer")
     app_dir.mkdir(parents=True, exist_ok=True)
-    if HERE != app_dir:
+    if not _same(HERE, app_dir):
         src_dst = app_dir / "src"
         if src_dst.exists():
             shutil.rmtree(src_dst)
         shutil.copytree(HERE / "src", src_dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        shutil.copy2(HERE / "requirements.txt", app_dir / "requirements.txt")
-        shutil.copy2(HERE / "installer.py", app_dir / "installer.py")
+        for name in _COPIED_FILES:
+            shutil.copy2(HERE / name, app_dir / name)
     (app_dir / "launch.pyw").write_text(_LAUNCHER, encoding="utf-8")
 
     venv_dir = app_dir / "venv"
     if not (venv_dir / "Scripts" / "pythonw.exe").exists():
         step("Skapar virtuell miljö")
         _run([str(_console_python()), "-m", "venv", str(venv_dir)], "Skapa venv")
-    step("Installerar beroenden (kan ta en minut)")
+    step("Installerar beroenden")
     _run(
         [str(venv_dir / "Scripts" / "python.exe"), "-m", "pip", "install", "-q", "-r", str(app_dir / "requirements.txt")],
         "pip install",
@@ -219,178 +296,9 @@ def uninstall(app_dir: Path, step) -> None:
     except OSError:
         log.info("uninstall_key_not_present")
 
-    if is_app_dir(app_dir):
-        step("Tar bort programfiler")
-        # Filer i venv kan vara låsta tills den här processen avslutats, så radera i efterhand
-        # med omförsök i en egen, frikopplad process.
-        cleanup = (
-            f"$d={_ps_quote(str(app_dir))};"
-            "for($i=0;$i -lt 15;$i++){Start-Sleep 2;Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $d;"
-            "if(-not(Test-Path $d)){break}}"
-        )
-        cmd = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cleanup]
-        flags = _NO_WINDOW | 0x00000200  # + CREATE_NEW_PROCESS_GROUP (DETACHED_PROCESS dödar PowerShell)
-        try:
-            subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)  # CREATE_BREAKAWAY_FROM_JOB
-        except OSError:
-            subprocess.Popen(cmd, creationflags=flags, close_fds=True)
-    else:
-        log.warning("skip_remove_dir", extra={"dir": str(app_dir), "reason": "inte en appmapp"})
+    step("Tar bort programfiler")
+    _schedule_delete(app_dir)
     log.info("uninstall_done")
-
-
-# --------------------------------------------------------------------------- grafisk wizard
-
-
-def run_wizard(mode: str) -> int:
-    import tkinter as tk
-    from tkinter import filedialog, ttk
-
-    existing = installed_dir()
-    root = tk.Tk()
-    root.title(f"{APP_NAME} – {'Avinstallation' if mode == 'uninstall' else 'Installation'}")
-    root.geometry("520x380")
-    root.resizable(False, False)
-
-    mode_var = tk.StringVar(value=mode)
-    dir_var = tk.StringVar(value=str(existing or default_dir()))
-    autostart_var = tk.BooleanVar(value=True)
-    shortcuts_var = tk.BooleanVar(value=True)
-    start_var = tk.BooleanVar(value=True)
-    messages: queue.Queue = queue.Queue()
-    state = {"page": 0, "done": False, "error": None}
-
-    body = ttk.Frame(root, padding=16)
-    body.pack(fill="both", expand=True)
-    nav = ttk.Frame(root, padding=(16, 0, 16, 12))
-    nav.pack(fill="x")
-    back_btn = ttk.Button(nav, text="< Tillbaka")
-    next_btn = ttk.Button(nav, text="Nästa >")
-    cancel_btn = ttk.Button(nav, text="Avbryt", command=root.destroy)
-    cancel_btn.pack(side="right")
-    next_btn.pack(side="right", padx=6)
-    back_btn.pack(side="right")
-
-    def clear():
-        for child in body.winfo_children():
-            child.destroy()
-
-    def heading(text):
-        ttk.Label(body, text=text, font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 10))
-
-    def page_welcome():
-        clear()
-        heading(f"Välkommen till {APP_NAME}")
-        ttk.Label(
-            body,
-            wraplength=480,
-            justify="left",
-            text="Visar batterinivå för dina Bluetooth-enheter (inklusive AirPods) i aktivitetsfältet.\n\n"
-            "Installationen sker för ditt användarkonto och kräver inte administratör.",
-        ).pack(anchor="w")
-        if existing:
-            ttk.Label(body, text=f"\nBefintlig installation hittad:\n{existing}", justify="left").pack(anchor="w")
-            ttk.Radiobutton(body, text="Uppdatera / installera om", value="install", variable=mode_var).pack(anchor="w", pady=(8, 0))
-            ttk.Radiobutton(body, text="Avinstallera", value="uninstall", variable=mode_var).pack(anchor="w")
-        back_btn.state(["disabled"])
-        next_btn.configure(text="Nästa >", command=to_options)
-
-    def to_options():
-        state["page"] = 1
-        clear()
-        back_btn.state(["!disabled"])
-        back_btn.configure(command=page_welcome)
-        if mode_var.get() == "uninstall":
-            heading("Avinstallera")
-            ttk.Label(body, text=f"Följande tas bort:\n{existing or dir_var.get()}\n\nAutostart, genvägar, registerpost och loggar tas också bort.", justify="left").pack(anchor="w")
-            next_btn.configure(text="Avinstallera", command=to_progress)
-            return
-        heading("Alternativ")
-        ttk.Label(body, text="Installationsmapp:").pack(anchor="w")
-        row = ttk.Frame(body)
-        row.pack(fill="x", pady=(0, 10))
-        ttk.Entry(row, textvariable=dir_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(row, text="Bläddra…", command=lambda: dir_var.set(filedialog.askdirectory(initialdir=dir_var.get()) or dir_var.get())).pack(side="left", padx=(6, 0))
-        ttk.Checkbutton(body, text="Starta automatiskt när jag loggar in i Windows", variable=autostart_var).pack(anchor="w")
-        ttk.Checkbutton(body, text="Skapa genvägar i Startmenyn", variable=shortcuts_var).pack(anchor="w")
-        ttk.Checkbutton(body, text="Starta appen när installationen är klar", variable=start_var).pack(anchor="w")
-        next_btn.configure(text="Installera", command=to_progress)
-
-    def to_progress():
-        state["page"] = 2
-        clear()
-        heading("Avinstallerar…" if mode_var.get() == "uninstall" else "Installerar…")
-        bar = ttk.Progressbar(body, mode="indeterminate")
-        bar.pack(fill="x", pady=6)
-        bar.start(12)
-        text = tk.Text(body, height=10, state="disabled")
-        text.pack(fill="both", expand=True)
-        back_btn.state(["disabled"])
-        next_btn.state(["disabled"])
-        cancel_btn.state(["disabled"])
-
-        def step(msg):
-            log.info("step", extra={"step": msg})
-            messages.put(msg)
-
-        def work():
-            try:
-                if mode_var.get() == "uninstall":
-                    uninstall(existing or Path(dir_var.get()), step)
-                else:
-                    install(Path(dir_var.get()), autostart_var.get(), shortcuts_var.get(), start_var.get(), step)
-            except Exception as exc:
-                log.error("wizard_failed", exc_info=True)
-                state["error"] = str(exc)
-            state["done"] = True
-
-        def poll():
-            while not messages.empty():
-                text.configure(state="normal")
-                text.insert("end", "• " + messages.get() + "\n")
-                text.configure(state="disabled")
-            if state["done"]:
-                bar.stop()
-                to_done()
-            else:
-                root.after(150, poll)
-
-        threading.Thread(target=work, daemon=True).start()
-        poll()
-
-    def to_done():
-        clear()
-        uninstalling = mode_var.get() == "uninstall"
-        if state["error"]:
-            heading("Något gick fel")
-            ttk.Label(body, text=state["error"], wraplength=480, justify="left").pack(anchor="w")
-            ttk.Label(body, text=f"\nDetaljer finns i loggen:\n{log_dir() / 'app.log'}", justify="left").pack(anchor="w")
-        else:
-            heading("Avinstallationen är klar" if uninstalling else "Installationen är klar")
-            ttk.Label(
-                body,
-                wraplength=480,
-                justify="left",
-                text="Programmet är borttaget." if uninstalling else "Ikonen visas i aktivitetsfältet (kolla under ^ om den är dold).",
-            ).pack(anchor="w")
-        next_btn.state(["!disabled"])
-        next_btn.configure(text="Slutför", command=root.destroy)
-        cancel_btn.pack_forget()
-
-    if mode == "uninstall" and existing is None:
-        page_welcome()
-        clear()
-        heading("Ingen installation hittades")
-        ttk.Label(body, text="Det finns inget att avinstallera.").pack(anchor="w")
-        next_btn.configure(text="Stäng", command=root.destroy)
-        back_btn.state(["disabled"])
-    elif mode == "uninstall":
-        to_options()
-        back_btn.state(["disabled"])
-    else:
-        page_welcome()
-    root.mainloop()
-    return 1 if state["error"] else 0
 
 
 # --------------------------------------------------------------------------- CLI
@@ -422,7 +330,15 @@ def main() -> int:
             use_gui = False
 
     if use_gui:
-        return run_wizard("uninstall" if args.uninstall else "install")
+        import wizard
+
+        api = SimpleNamespace(
+            APP_ID=APP_ID, APP_NAME=APP_NAME, APP_VERSION=APP_VERSION, INSTALL_STEPS=INSTALL_STEPS,
+            UNINSTALL_STEPS=UNINSTALL_STEPS, Path=Path, log=log, log_dir=log_dir, default_dir=default_dir,
+            installed_dir=installed_dir, is_app_dir=is_app_dir, validate_dir=validate_dir,
+            normalize_dir=normalize_dir, install=install, uninstall=uninstall,
+        )
+        return wizard.run("uninstall" if args.uninstall else "install", api)
 
     def step(msg: str) -> None:
         log.info("step", extra={"step": msg})

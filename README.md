@@ -15,8 +15,12 @@ med tkinter (ingår i standardinstallationen).
 - **Från Windows:** dubbelklicka `install.bat`.
 - **Från WSL:** `./install.sh`
 
-Wizarden frågar om mapp, autostart, Startmeny-genvägar och om appen ska startas direkt.
-Standardmapp: `%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`. Ingen administratör behövs.
+Wizarden har fyra steg (Välkommen, Alternativ, Installerar, Klart). Under Alternativ väljer du installationsmapp
+(med live-kontroll av sökvägen, ledigt utrymme och rättigheter), autostart, Startmeny-genvägar och om appen ska
+startas direkt. Standardmapp: `%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`. Ingen administratör behövs.
+
+Avinstallationen använder alltid den mapp som registrerades vid installationen, så den fungerar även med
+egen sökväg. Väljer du en ny mapp när appen redan är installerad flyttas den: den gamla mappen tas bort.
 
 Tyst installation: `install.bat --silent` eller `./install.sh --silent`
 (flaggor: `--dir`, `--no-autostart`, `--no-shortcuts`, `--no-start`).
