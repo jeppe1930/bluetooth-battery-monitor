@@ -1,14 +1,14 @@
 //! Tray-ikonen: färgad rundad platta med nivån i vitt.
 //!
-//! Texten ligger som färdiga masker i assets/level_text.bin (Arial Bold, 40 pixlar, 32 för "100"): för "?" och
-//! 0–100 i tur och ordning x, y, bredd, höjd (en byte var) och sedan en byte täckning per pixel.
+//! Texten är ritad i förväg i assets/level_text.png (Arial Bold, 40 pixlar, 32 för "100"). build.rs packar den till
+//! x, y, bredd, höjd (en byte var) och sedan en byte täckning per pixel, för "?" och 0–100 i tur och ordning.
 
 pub const SIZE: usize = 64;
 const TOP: usize = 8;
 const BOTTOM: usize = 55;
 /// Hur långt plattans översta rader är indragna i hörnen.
 const CORNER: [usize; 7] = [7, 5, 4, 3, 2, 1, 1];
-const TEXT: &[u8] = include_bytes!("../../assets/level_text.bin");
+const TEXT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/level_text.bin"));
 
 /// Kvadratisk RGBA-bild, rad för rad uppifrån.
 pub struct Image {

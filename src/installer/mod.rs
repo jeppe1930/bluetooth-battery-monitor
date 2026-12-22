@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::logic::cli::{self, Args};
 use crate::logic::paths;
 use crate::logic::record::{Log, Value};
+use crate::win::settings::Settings;
 use crate::win::{Result, files, logger, process};
 use crate::wizard::{self, Backend, Mode, Options};
 
@@ -303,7 +304,12 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
 
     step("Registrerar i Appar och funktioner");
     changes.registration = Some(registry::registration());
-    registry::register(dir, &format!("{} --uninstall", quoted(&uninstaller)))?;
+    let size = [&app, &uninstaller]
+        .iter()
+        .flat_map(fs::metadata)
+        .map(|m| m.len())
+        .sum();
+    registry::register(dir, &app, &format!("{} --uninstall", quoted(&uninstaller)), size)?;
 
     if let Some(previous) = &changes.previous {
         // Den gamla installationen rörs först nu, när den nya är klar.
@@ -473,6 +479,9 @@ fn uninstall(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
 
     step("Tar bort registerpost");
     registry::restore_registration(None)?;
+    if let Err(error) = Settings::app().remove() {
+        log.warning("remove_settings_failed", &[("error", error.to_string().into())]);
+    }
 
     step("Tar bort programfiler");
     schedule_delete(dir)?;
@@ -572,11 +581,14 @@ mod tests {
             validate(&dir.join("annat.txt")).unwrap_err(),
             "Sökvägen pekar på en fil."
         );
-        assert!(
-            validate_dir("C:\\Windows\\System32\\btbattery")
-                .unwrap_err()
-                .starts_with("Du saknar skrivrättighet")
-        );
+        // En administratör får skriva där, t.ex. på byggservern.
+        if !files::can_create_in(Path::new("C:\\Windows\\System32"), true) {
+            assert!(
+                validate_dir("C:\\Windows\\System32\\btbattery")
+                    .unwrap_err()
+                    .starts_with("Du saknar skrivrättighet")
+            );
+        }
 
         let rest = dir.join("rest");
         fs::create_dir_all(rest.join("logs")).unwrap();

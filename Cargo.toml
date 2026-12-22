@@ -51,4 +51,5 @@ codegen-units = 1
 strip = true
 
 [build-dependencies]
+png = "0.18"
 winresource = "0.1.34"

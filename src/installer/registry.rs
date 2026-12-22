@@ -39,13 +39,17 @@ pub fn registration() -> Option<Values> {
     Some(CURRENT_USER.open(UNINSTALL_KEY).ok()?.values().ok()?.collect())
 }
 
-pub fn register(dir: &Path, uninstall_command: &str) -> Result<()> {
+/// `app` ger posten dess ikon och `size` är programmens storlek i byte.
+pub fn register(dir: &Path, app: &Path, uninstall_command: &str, size: u64) -> Result<()> {
     let key = CURRENT_USER.create(UNINSTALL_KEY)?;
     key.set_string("DisplayName", APP_NAME)?;
     key.set_string("DisplayVersion", APP_VERSION)?;
     key.set_string("Publisher", "jeppe1930")?;
     key.set_string("InstallLocation", dir.to_string_lossy())?;
+    key.set_string("DisplayIcon", app.to_string_lossy())?;
     key.set_string("UninstallString", uninstall_command)?;
+    key.set_string("QuietUninstallString", format!("{uninstall_command} --silent"))?;
+    key.set_u32("EstimatedSize", u32::try_from(size.div_ceil(1024)).unwrap_or(u32::MAX))?; // i kB
     key.set_u32("NoModify", 1)?;
     key.set_u32("NoRepair", 1)?;
     Ok(())
