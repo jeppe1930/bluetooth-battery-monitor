@@ -1,0 +1,16 @@
+[
+{"devices": [], "lowest": null, "title": "Inga batterinivåer tillgängliga", "menu": [["Inga enheter hittades", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", null, "device"]], "lowest": null, "title": "Inga batterinivåer tillgängliga", "menu": [["Mus: okänt", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 21, "device"]], "lowest": 21, "title": "Mus: 21 %", "menu": [["Mus: 21 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 20, "device"]], "lowest": 20, "title": "Mus: 20 %", "menu": [["Mus: 20 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": [["Mus har 20 % kvar", "Lågt batteri"]]},
+{"devices": [["A", "Mus", 19, "device"]], "lowest": 19, "title": "Mus: 19 %", "menu": [["Mus: 19 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", null, "device"]], "lowest": null, "title": "Inga batterinivåer tillgängliga", "menu": [["Mus: okänt", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 18, "device"]], "lowest": 18, "title": "Mus: 18 %", "menu": [["Mus: 18 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 21, "device"]], "lowest": 21, "title": "Mus: 21 %", "menu": [["Mus: 21 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 20, "device"]], "lowest": 20, "title": "Mus: 20 %", "menu": [["Mus: 20 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": [["Mus har 20 % kvar", "Lågt batteri"]]},
+{"devices": [], "lowest": null, "title": "Inga batterinivåer tillgängliga", "menu": [["Inga enheter hittades", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["A", "Mus", 5, "device"]], "lowest": 5, "title": "Mus: 5 %", "menu": [["Mus: 5 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["C", "AirPods (fodral)", 5, "case"]], "lowest": null, "title": "AirPods (fodral): 5 %", "menu": [["AirPods (fodral): 5 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []},
+{"devices": [["C", "AirPods (fodral)", 5, "case"], ["A", "Mus", 60, "device"], ["B", "Tangent & bord", 10, "device"], ["E", "Okänd enhet", null, "device"]], "lowest": 10, "title": "AirPods (fodral): 5 %\nMus: 60 %\nTangent & bord: 10 %", "menu": [["AirPods (fodral): 5 %", false], ["Mus: 60 %", false], ["Tangent & bord: 10 %", false], ["Okänd enhet: okänt", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": [["Tangent & bord har 10 % kvar", "Lågt batteri"]]},
+{"devices": [["B", "Tangent & bord", 0, "device"], ["A", "Mus", 100, "device"]], "lowest": 0, "title": "Tangent & bord: 0 %\nMus: 100 %", "menu": [["Tangent & bord: 0 %", false], ["Mus: 100 %", false], null, ["Uppdatera nu", true], ["Avsluta", true]], "notes": []}
+]

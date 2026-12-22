@@ -1,0 +1,9 @@
+[
+{"level": "info", "msg": "app_start", "fields": [["refresh_seconds", 60]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"info\", \"msg\": \"app_start\", \"refresh_seconds\": 60}"},
+{"level": "warning", "msg": "low_battery", "fields": [["device", "Jespers \"AirPods\" å\\ä\n\t\u0001 😀"], ["battery", 5]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"warning\", \"msg\": \"low_battery\", \"device\": \"Jespers \\\"AirPods\\\" å\\\\ä\\n\\t\\u0001 😀\", \"battery\": 5}"},
+{"level": "debug", "msg": "ble_scan_done", "fields": [["advertisers", 3], ["model", null]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"debug\", \"msg\": \"ble_scan_done\", \"advertisers\": 3, \"model\": null}"},
+{"level": "info", "msg": "install_start", "fields": [["dir", "C:\\Appar"], ["autostart", true], ["shortcuts", false]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"info\", \"msg\": \"install_start\", \"dir\": \"C:\\\\Appar\", \"autostart\": true, \"shortcuts\": false}"},
+{"level": "error", "msg": "install_failed", "fields": [["fresh", true], ["changes", ["key", "run"]]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"error\", \"msg\": \"install_failed\", \"fresh\": true, \"changes\": [\"key\", \"run\"]}"},
+{"level": "error", "msg": "x", "fields": [["changes", []]], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"error\", \"msg\": \"x\", \"changes\": []}"},
+{"level": "info", "msg": "quit_requested", "fields": [], "line": "{\"ts\": \"2025-12-22T12:00:05\", \"level\": \"info\", \"msg\": \"quit_requested\"}"}
+]
