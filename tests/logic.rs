@@ -6,6 +6,7 @@ use std::io::BufReader;
 use std::path::PathBuf;
 
 use btbattery::logic::airpods::AirPods;
+use btbattery::logic::lang::{self, Lang};
 use btbattery::logic::low_battery::{DEFAULT_THRESHOLD, LowBattery};
 use btbattery::logic::packet::{Charging, PodLevels, parse_packet};
 use btbattery::logic::record::{Field, Level, Log, Value as Field_, format_line};
@@ -113,15 +114,15 @@ fn tray_texts_and_notifications() {
             .collect();
         menu.extend([
             Value::Null,
-            json!([text::MENU_REFRESH, true]),
-            json!([text::MENU_QUIT, true]),
+            json!([text::menu_refresh(), true]),
+            json!([text::menu_quit(), true]),
         ]);
         assert_eq!(Value::from(menu), row["menu"]);
 
         let notes: Vec<Value> = low
             .update(&devs, DEFAULT_THRESHOLD)
             .into_iter()
-            .map(|(d, b)| json!([text::notification(&d.name, b), text::NOTIFY_TITLE]))
+            .map(|(d, b)| json!([text::low_battery(&d.name, b), text::low_battery_title()]))
             .collect();
         assert_eq!(Value::from(notes), row["notes"], "{row}");
     }
@@ -147,6 +148,13 @@ fn status_and_charging_texts() {
     };
     assert_eq!(text::tooltip(&off), "Bluetooth är avstängt");
     assert_eq!(text::menu_lines(&off), ["Bluetooth är avstängt"]);
+
+    lang::set(Lang::English);
+    reading.status = Status::Ready;
+    reading.devices.push(Device::new("B", "Mic", None));
+    assert_eq!(text::tooltip(&reading), "Mus: 40% ⚡");
+    assert_eq!(text::menu_lines(&reading), ["Mus: 40%, charging", "Mic: unknown"]);
+    assert_eq!(text::menu_lines(&off), ["Bluetooth is off"]);
 }
 
 #[test]

@@ -1,39 +1,78 @@
 //! Texter i tray-ikonen, menyn och notiserna.
 
+use super::lang::{pick, tr};
 use super::{Device, Reading, Status};
 
-pub const NOTIFY_TITLE: &str = "Lågt batteri";
-pub const NO_DEVICES: &str = "Inga enheter hittades";
-pub const MENU_REFRESH: &str = "Uppdatera nu";
-pub const MENU_QUIT: &str = "Avsluta";
-pub const MENU_THRESHOLD: &str = "Varna vid";
-pub const MENU_SETTINGS: &str = "Öppna Bluetooth-inställningar";
-
-pub const MENU_UPDATE_CHECK: &str = "Sök efter uppdateringar";
-pub const UPDATE_TITLE: &str = "Ny version";
-
-pub fn menu_new_version(version: &str) -> String {
-    format!("Ny version {version} – hämta")
+pub fn low_battery_title() -> &'static str {
+    pick("Lågt batteri", "Low battery")
 }
 
-pub fn update_notification(version: &str) -> String {
-    format!("Bluetooth Battery Monitor {version} finns. Klicka här för att hämta den.")
+pub fn low_battery(name: &str, battery: u8) -> String {
+    tr!("{name} har {battery} % kvar", "{name} has {battery}% left")
+}
+
+pub fn update_title() -> &'static str {
+    pick("Ny version", "New version")
+}
+
+pub fn update_available(version: &str) -> String {
+    tr!(
+        "Bluetooth Battery Monitor {version} finns. Klicka här för att hämta den.",
+        "Bluetooth Battery Monitor {version} is available. Click here to download it."
+    )
+}
+
+pub fn no_devices() -> &'static str {
+    pick("Inga enheter hittades", "No devices found")
+}
+
+pub fn menu_refresh() -> &'static str {
+    pick("Uppdatera nu", "Refresh now")
+}
+
+pub fn menu_quit() -> &'static str {
+    pick("Avsluta", "Quit")
+}
+
+pub fn menu_threshold() -> &'static str {
+    pick("Varna vid", "Notify at")
+}
+
+pub fn menu_bluetooth_settings() -> &'static str {
+    pick("Öppna Bluetooth-inställningar", "Open Bluetooth settings")
+}
+
+pub fn menu_update_check() -> &'static str {
+    pick("Sök efter uppdateringar", "Check for updates")
+}
+
+pub fn menu_new_version(version: &str) -> String {
+    tr!("Ny version {version} – hämta", "New version {version} – download")
+}
+
+/// Språket man byter till, på det språket.
+pub fn menu_language() -> &'static str {
+    pick("English", "Svenska")
 }
 
 /// Förklaringen som visas när allt inte fungerar.
 pub fn status(status: Status) -> Option<&'static str> {
     match status {
         Status::Ready => None,
-        Status::Off => Some("Bluetooth är avstängt"),
-        Status::NoAdapter => Some("Ingen Bluetooth-adapter hittades"),
-        Status::ReadFailed => Some("Enheterna kunde inte läsas"),
+        Status::Off => Some(pick("Bluetooth är avstängt", "Bluetooth is off")),
+        Status::NoAdapter => Some(pick("Ingen Bluetooth-adapter hittades", "No Bluetooth adapter found")),
+        Status::ReadFailed => Some(pick("Enheterna kunde inte läsas", "Could not read the devices")),
     }
 }
 
-pub fn threshold(percent: u8) -> String {
-    match percent {
-        0 => "Av".into(),
-        _ => format!("{percent} %"),
+pub fn percent(value: u8) -> String {
+    tr!("{value} %", "{value}%")
+}
+
+pub fn threshold(value: u8) -> String {
+    match value {
+        0 => pick("Av", "Off").into(),
+        _ => percent(value),
     }
 }
 
@@ -41,12 +80,12 @@ pub fn threshold(percent: u8) -> String {
 pub fn tooltip(reading: &Reading) -> String {
     let line = |d: &Device| {
         let charging = if d.charging { " ⚡" } else { "" };
-        d.battery.map(|b| format!("{}: {b} %{charging}", d.name))
+        d.battery.map(|b| format!("{}: {}{charging}", d.name, percent(b)))
     };
     let mut lines: Vec<String> = status(reading.status).map(str::to_owned).into_iter().collect();
     lines.extend(reading.devices.iter().filter_map(line));
     if lines.is_empty() {
-        "Inga batterinivåer tillgängliga".to_owned()
+        pick("Inga batterinivåer tillgängliga", "No battery levels available").to_owned()
     } else {
         lines.join("\n")
     }
@@ -55,19 +94,18 @@ pub fn tooltip(reading: &Reading) -> String {
 /// Raderna överst i menyn.
 pub fn menu_lines(reading: &Reading) -> Vec<String> {
     let mut lines: Vec<String> = status(reading.status).map(str::to_owned).into_iter().collect();
-    lines.extend(reading.devices.iter().map(|d| match d.battery {
-        Some(b) if d.charging => format!("{}: {b} %, laddar", d.name),
-        Some(b) => format!("{}: {b} %", d.name),
-        None => format!("{}: okänt", d.name),
+    lines.extend(reading.devices.iter().map(|d| {
+        let level = match d.battery {
+            Some(b) if d.charging => format!("{}, {}", percent(b), pick("laddar", "charging")),
+            Some(b) => percent(b),
+            None => pick("okänt", "unknown").into(),
+        };
+        format!("{}: {level}", d.name)
     }));
     if lines.is_empty() {
-        lines.push(NO_DEVICES.to_owned());
+        lines.push(no_devices().to_owned());
     }
     lines
-}
-
-pub fn notification(name: &str, battery: u8) -> String {
-    format!("{name} har {battery} % kvar")
 }
 
 /// Nollavslutad UTF-16 som ryms i ett fast Win32-fält med `N` enheter. Delar aldrig ett surrogatpar.

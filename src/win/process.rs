@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProc
 use windows::core::PWSTR;
 
 use super::{Result, files, tray};
+use crate::logic::lang::tr;
 
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -137,7 +138,7 @@ pub fn stop(exe: &Path) -> Result<()> {
         // SAFETY: handtaget är giltigt och har rätt behörighet.
         unsafe { TerminateProcess(process.0, 1) }?;
         if !process.wait(Duration::from_secs(5)) {
-            return Err(format!("{name} (pid {pid}) avslutades inte").into());
+            return Err(tr!("{name} (pid {pid}) avslutades inte", "{name} (pid {pid}) did not exit").into());
         }
     }
     Ok(())

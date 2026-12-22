@@ -27,6 +27,7 @@ To try the interface with made-up data, run the examples `tray_demo` and `wizard
 | Path | Contents |
 |---|---|
 | `src/logic` | Platform-independent logic, tested against `tests/fixtures` |
+| `src/logic/lang.rs` | Swedish and English. Each text is written in both languages where it is used, with `pick` or `tr!` |
 | `src/win` | Devices, Bluetooth LE, taskbar icon, settings and logging |
 | `src/installer`, `src/wizard` | The installer and its window |
 | `assets/level_text.png` | The digits in the icon, packed by `build.rs` |

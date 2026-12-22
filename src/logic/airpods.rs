@@ -1,5 +1,6 @@
 //! Byter ut parade AirPods mot en enhet per öra/fodral, med cache mellan skanningarna.
 
+use super::lang::pick;
 use super::packet::PodLevels;
 use super::record::Log;
 use super::{Device, Kind};
@@ -89,15 +90,33 @@ impl AirPods {
             });
             return result;
         }
-        for (suffix, level, kind, charging) in [
-            ("vänster", levels.left, Kind::Pod, levels.charging.left),
-            ("höger", levels.right, Kind::Pod, levels.charging.right),
-            ("fodral", levels.case, Kind::Case, levels.charging.case),
+        for (id, name, level, kind, charging) in [
+            (
+                "vänster",
+                pick("vänster", "left"),
+                levels.left,
+                Kind::Pod,
+                levels.charging.left,
+            ),
+            (
+                "höger",
+                pick("höger", "right"),
+                levels.right,
+                Kind::Pod,
+                levels.charging.right,
+            ),
+            (
+                "fodral",
+                pick("fodral", "case"),
+                levels.case,
+                Kind::Case,
+                levels.charging.case,
+            ),
         ] {
             if level.is_some() {
                 result.push(Device {
-                    id: format!("{}#{suffix}", base.id),
-                    name: format!("{} ({suffix})", base.name),
+                    id: format!("{}#{id}", base.id),
+                    name: format!("{} ({name})", base.name),
                     battery: level,
                     kind,
                     charging,

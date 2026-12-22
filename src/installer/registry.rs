@@ -8,6 +8,10 @@ use super::{APP_ID, APP_NAME, APP_VERSION};
 use crate::win::Result;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// Här minns Windows att användaren har fått veta att appen startar automatiskt.
+const RUN_NOTIFICATION: &str = r"Software\Microsoft\Windows\CurrentVersion\RunNotification";
+const STARTUP_APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+const NOTIFY_ICONS: &str = "Control Panel\\NotifyIconSettings";
 pub const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BluetoothBatteryMonitor";
 
 pub type Values = Vec<(String, Value)>;
@@ -67,4 +71,28 @@ pub fn restore_registration(old: Option<Values>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Glömmer om användaren stängt av autostarten i Windows inställningar, annars gäller det även nästa installation.
+pub fn forget_autostart_choice() {
+    if let Ok(key) = CURRENT_USER.options().read().write().open(STARTUP_APPROVED) {
+        let _ = key.remove_value(APP_ID);
+    }
+    if let Ok(key) = CURRENT_USER.options().read().write().open(RUN_NOTIFICATION) {
+        let _ = key.remove_value(format!("StartupTNoti{APP_ID}"));
+    }
+}
+
+/// Tar bort Windows 11:s post om ikonens plats i aktivitetsfältet, som annars blir kvar för alltid.
+pub fn forget_icon(app: &Path) {
+    let Ok(icons) = CURRENT_USER.options().read().write().open(NOTIFY_ICONS) else {
+        return;
+    };
+    let names: Vec<String> = icons.keys().map(Iterator::collect).unwrap_or_default();
+    for name in names {
+        let path = icons.open(&name).and_then(|icon| icon.get_string("ExecutablePath"));
+        if path.is_ok_and(|path| path.eq_ignore_ascii_case(&app.to_string_lossy())) {
+            let _ = icons.remove_tree(&name);
+        }
+    }
 }

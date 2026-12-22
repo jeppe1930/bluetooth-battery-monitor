@@ -10,7 +10,7 @@ Run these from the extracted zip file:
 | `--silent` | Install without the wizard |
 | `--dir <folder>` | Install in another folder. An existing installation is moved there |
 | `--no-autostart` | Do not start with Windows |
-| `--no-shortcuts` | Do not create Start menu shortcuts |
+| `--no-shortcuts` | Do not create a Start menu shortcut |
 | `--no-start` | Do not start the app after installation |
 
 `--dir` and the `--no-…` options only apply together with `--silent`.

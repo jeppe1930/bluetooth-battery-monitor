@@ -1,4 +1,7 @@
 //! JSON-rader till `<exe-mappen>\logs\app.log`, och till stderr när det finns.
+//!
+//! Installern loggar i minnet, så att den inte lämnar filer där den körs. Loggen sparas i installationsmappen när
+//! den är klar, eller i %TEMP% om något gick fel.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -14,7 +17,12 @@ const BACKUPS: u32 = 3;
 
 pub struct Logger {
     level: Level,
-    file: Mutex<Option<RotatingFile>>,
+    output: Mutex<Output>,
+}
+
+enum Output {
+    File(Option<RotatingFile>),
+    Memory(Vec<String>),
 }
 
 static LOGGER: OnceLock<Logger> = OnceLock::new();
@@ -23,7 +31,7 @@ static LOGGER: OnceLock<Logger> = OnceLock::new();
 pub fn get() -> &'static Logger {
     LOGGER.get_or_init(|| Logger {
         level: level_from_env(),
-        file: Mutex::new(RotatingFile::open(log_dir().join("app.log")).ok()),
+        output: Mutex::new(Output::File(RotatingFile::open(log_dir().join("app.log")).ok())),
     })
 }
 
@@ -36,7 +44,39 @@ pub fn setup() -> &'static Logger {
     logger
 }
 
-pub fn log_dir() -> PathBuf {
+/// Som `setup`, men inget skrivs till disk förrän `save` eller `save_failure` anropas.
+pub fn setup_in_memory() -> &'static Logger {
+    let _ = LOGGER.set(Logger {
+        level: level_from_env(),
+        output: Mutex::new(Output::Memory(Vec::new())),
+    });
+    std::panic::set_hook(Box::new(|info| {
+        get().error("panic", &[("error", info.to_string().into())]);
+        save_failure();
+    }));
+    get()
+}
+
+/// Lägger det som loggats i minnet sist i en fil och tömmer minnet.
+pub fn save(path: &Path) {
+    let lines = match &mut *get().output.lock().unwrap_or_else(PoisonError::into_inner) {
+        Output::Memory(lines) => std::mem::take(lines),
+        Output::File(_) => return,
+    };
+    let _ = RotatingFile::open(path.to_owned()).and_then(|mut log| log.file.write_all(lines.concat().as_bytes()));
+}
+
+/// Installerns logg när något gått fel. Ersätts varje gång.
+pub fn failure_log() -> PathBuf {
+    std::env::temp_dir().join("BluetoothBatteryMonitor.log")
+}
+
+pub fn save_failure() {
+    let _ = fs::remove_file(failure_log());
+    save(&failure_log());
+}
+
+fn log_dir() -> PathBuf {
     match std::env::var_os("BTBATTERY_LOG_DIR") {
         Some(dir) if !dir.is_empty() => dir.into(),
         _ => super::process::exe_dir().join("logs"),
@@ -71,8 +111,12 @@ impl Log for Logger {
             return;
         }
         let line = format_line(&timestamp(), level, msg, fields);
-        if let Some(file) = &mut *self.file.lock().unwrap_or_else(PoisonError::into_inner) {
-            let _ = file.write_line(&line);
+        match &mut *self.output.lock().unwrap_or_else(PoisonError::into_inner) {
+            Output::File(Some(file)) => {
+                let _ = file.write_line(&line);
+            }
+            Output::File(None) => {}
+            Output::Memory(lines) => lines.push(format!("{line}\r\n")),
         }
         let _ = writeln!(std::io::stderr(), "{line}");
     }

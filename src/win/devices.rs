@@ -14,10 +14,13 @@ use windows::Win32::Foundation::DEVPROPKEY;
 use windows::core::{GUID, HSTRING};
 
 use super::{Result, logger, process};
+use crate::logic::lang::pick;
 use crate::logic::record::Log;
 use crate::logic::{Device, pnp};
 
-const UNKNOWN_NAME: &str = "Okänd enhet";
+fn unknown_name() -> &'static str {
+    pick("Okänd enhet", "Unknown device")
+}
 
 /// Egenskapen som Windows fyller med batteri-% för klassisk Bluetooth och BLE.
 const BATTERY: DEVPROPKEY = key(0x104EA319_6EE2_4701_BD47_8DDBF425BBE5, 2);
@@ -91,7 +94,7 @@ pub fn read_native() -> Result<Vec<Device>> {
             let model = pnp::device_address(&id).and_then(|address| models.iter().find(|(a, _)| a == address));
             devices.push(Device {
                 model: model.map(|(_, model)| *model),
-                ..Device::new(id, name.unwrap_or_else(|| UNKNOWN_NAME.into()), battery)
+                ..Device::new(id, name.unwrap_or_else(|| unknown_name().into()), battery)
             });
         }
     }
@@ -168,7 +171,10 @@ pub fn read_powershell() -> Result<Vec<Device>> {
     rows.iter()
         .map(|row| {
             let id = row["id"].as_str().ok_or("enhet utan id i svaret från powershell")?;
-            let name = row["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(UNKNOWN_NAME);
+            let name = row["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| unknown_name());
             Ok(Device::new(id, name, row["battery"].as_f64().map(|b| b as u8)))
         })
         .collect()

@@ -56,7 +56,7 @@ pub fn init_com() {
 }
 
 /// Kräver `init_com` på tråden.
-pub fn create_shortcut(link: &Path, target: &Path, arguments: &str, working_dir: &Path) -> Result<()> {
+pub fn create_shortcut(link: &Path, target: &Path, working_dir: &Path) -> Result<()> {
     if let Some(folder) = link.parent() {
         std::fs::create_dir_all(folder)?;
     }
@@ -64,7 +64,6 @@ pub fn create_shortcut(link: &Path, target: &Path, arguments: &str, working_dir:
     unsafe {
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
         shell_link.SetPath(&HSTRING::from(target))?;
-        shell_link.SetArguments(&HSTRING::from(arguments))?;
         shell_link.SetWorkingDirectory(&HSTRING::from(working_dir))?;
         shell_link.cast::<IPersistFile>()?.Save(&HSTRING::from(link), true)?;
     }

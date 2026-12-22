@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::logic::cli::{self, Args};
+use crate::logic::lang::{self, pick, tr};
 use crate::logic::paths;
 use crate::logic::record::{Log, Value};
 use crate::win::settings::Settings;
@@ -30,18 +31,19 @@ const MIN_FREE_MB: u64 = 20;
 
 /// Installerns ingång. Returnerar processens exitkod.
 pub fn main() -> i32 {
+    lang::set(Settings::app().language());
     let args = match cli::parse(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(message) => {
-            let _ = writeln!(std::io::stderr(), "{message}\n\n{}", cli::HELP);
+            let _ = writeln!(std::io::stderr(), "{message}\n\n{}", cli::help());
             return 2;
         }
     };
     if args.help {
-        let _ = write!(std::io::stdout(), "{}", cli::HELP);
+        let _ = write!(std::io::stdout(), "{}", cli::help());
         return 0;
     }
-    let log = logger::setup();
+    let log = logger::setup_in_memory();
     log.info(
         "installer_start",
         &[("uninstall", args.uninstall.into()), ("silent", args.silent.into())],
@@ -54,6 +56,7 @@ pub fn main() -> i32 {
             Ok(code) => code,
             Err(error) => {
                 log.error("wizard_failed", &[("error", error.to_string().into())]);
+                logger::save_failure();
                 1
             }
         };
@@ -76,7 +79,7 @@ fn run_silent(args: Args) -> Result<()> {
     let chosen = args.dir.as_deref().map(normalize_dir);
     if args.uninstall {
         let Some(dir) = installed_dir().or(chosen) else {
-            step("Ingen installation hittades");
+            step(pick("Ingen installation hittades", "No installation found"));
             return Ok(());
         };
         return uninstall(&dir, &step);
@@ -90,6 +93,7 @@ fn run_silent(args: Args) -> Result<()> {
         autostart: !args.no_autostart,
         shortcuts: !args.no_shortcuts,
         start_now: !args.no_start,
+        language: lang::get(),
     };
     install(&options, &step)
 }
@@ -110,14 +114,14 @@ impl Backend for Installer {
     fn is_app_dir(&self, dir: &Path) -> bool {
         is_app_dir(dir)
     }
-    fn log_dir(&self) -> PathBuf {
-        logger::log_dir()
+    fn log_file(&self) -> PathBuf {
+        logger::failure_log()
     }
     fn install(&self, options: &Options, step: &dyn Fn(&str)) -> Result<()> {
         install(options, step)
     }
     fn uninstall(&self, step: &dyn Fn(&str)) -> Result<()> {
-        let dir = installed_dir().ok_or("Ingen installation hittades")?;
+        let dir = installed_dir().ok_or(pick("Ingen installation hittades", "No installation found"))?;
         uninstall(&dir, step)
     }
 }
@@ -132,10 +136,22 @@ fn default_dir() -> PathBuf {
     env_dir("LOCALAPPDATA").join("Programs").join(APP_ID)
 }
 
-fn start_menu_dir() -> PathBuf {
-    env_dir("APPDATA")
-        .join("Microsoft\\Windows\\Start Menu\\Programs")
-        .join(APP_NAME)
+fn start_menu() -> PathBuf {
+    env_dir("APPDATA").join("Microsoft\\Windows\\Start Menu\\Programs")
+}
+
+fn shortcut() -> PathBuf {
+    start_menu().join(format!("{APP_NAME}.lnk"))
+}
+
+fn remove_shortcut() {
+    let _ = fs::remove_file(shortcut());
+    remove_old_shortcuts();
+}
+
+/// Version 1.0.0 hade en egen mapp i Startmenyn.
+fn remove_old_shortcuts() {
+    let _ = fs::remove_dir_all(start_menu().join(APP_NAME));
 }
 
 fn is_app_dir(dir: &Path) -> bool {
@@ -166,41 +182,60 @@ fn normalize_dir(text: &str) -> PathBuf {
 /// Kontrollerar vald installationsmapp. Både Ok och Err är ett meddelande till användaren.
 fn validate_dir(text: &str) -> std::result::Result<String, String> {
     if text.trim().is_empty() {
-        return Err("Ange en mapp.".into());
+        return Err(pick("Ange en mapp.", "Enter a folder.").into());
     }
     let parsed = paths::normalize_dir(text, |name| std::env::var(name).ok());
     if !parsed.is_absolute() {
-        return Err("Ange en fullständig sökväg, t.ex. C:\\Appar\\BluetoothBatteryMonitor.".into());
+        return Err(pick(
+            "Ange en fullständig sökväg, t.ex. C:\\Appar\\BluetoothBatteryMonitor.",
+            "Enter a full path, such as C:\\Apps\\BluetoothBatteryMonitor.",
+        )
+        .into());
     }
     if !Path::new(&format!("{}\\", parsed.drive)).exists() {
-        return Err(format!("Enheten {} finns inte.", parsed.drive));
+        return Err(tr!("Enheten {} finns inte.", "Drive {} does not exist.", parsed.drive));
     }
-    const NO_ACCESS: &str = "Du saknar skrivrättighet till den här platsen.";
+    let no_access = pick(
+        "Du saknar skrivrättighet till den här platsen.",
+        "You do not have write access to this location.",
+    );
     let dir = PathBuf::from(parsed.to_string());
     let exists = dir.exists();
     if exists {
         if !dir.is_dir() {
-            return Err("Sökvägen pekar på en fil.".into());
+            return Err(pick("Sökvägen pekar på en fil.", "The path points to a file.").into());
         }
-        let mut entries = fs::read_dir(&dir).map_err(|_| NO_ACCESS)?;
+        let mut entries = fs::read_dir(&dir).map_err(|_| no_access)?;
         if entries.next().is_some() && !is_app_dir(&dir) && !is_leftover(&dir) {
-            return Err("Mappen innehåller andra filer. Välj en tom mapp eller en ny undermapp.".into());
+            return Err(pick(
+                "Mappen innehåller andra filer. Välj en tom mapp eller en ny undermapp.",
+                "The folder contains other files. Choose an empty folder or a new subfolder.",
+            )
+            .into());
         }
     }
     let anchor = dir.ancestors().find(|d| d.exists()).unwrap_or(&dir);
     if !files::can_create_in(anchor, !exists) {
-        return Err(NO_ACCESS.into());
+        return Err(no_access.into());
     }
-    let free = files::free_bytes(anchor).map_err(|_| NO_ACCESS)?;
+    let free = files::free_bytes(anchor).map_err(|_| no_access)?;
     if free < MIN_FREE_MB << 20 {
-        return Err(format!("För lite ledigt diskutrymme (minst {MIN_FREE_MB} MB behövs)."));
+        return Err(tr!(
+            "För lite ledigt diskutrymme (minst {MIN_FREE_MB} MB behövs).",
+            "Not enough free disk space (at least {MIN_FREE_MB} MB is needed)."
+        ));
     }
     if is_app_dir(&dir) {
-        return Ok("Befintlig installation hittad. Den uppdateras.".into());
+        return Ok(pick(
+            "Befintlig installation hittad. Den uppdateras.",
+            "Existing installation found. It will be updated.",
+        )
+        .into());
     }
     let free_gb = free as f64 / f64::from(1 << 30);
-    Ok(format!(
-        "Mappen är OK. Appen behöver cirka {APP_MB} MB och du har {free_gb:.1} GB ledigt."
+    Ok(tr!(
+        "Mappen är OK. Appen behöver cirka {APP_MB} MB och du har {free_gb:.1} GB ledigt.",
+        "The folder is OK. The app needs about {APP_MB} MB and you have {free_gb:.1} GB free."
     ))
 }
 
@@ -213,7 +248,8 @@ struct Changes {
     autostart: Option<Option<String>>,
     /// Tidigare innehåll i avinstallationsposten (None = fanns inte).
     registration: Option<Option<registry::Values>>,
-    shortcuts: bool,
+    /// Om genvägen fanns innan (None = orörd).
+    shortcut: Option<bool>,
     /// Tidigare installation i en annan mapp, när appen flyttas.
     previous: Option<PathBuf>,
 }
@@ -223,7 +259,7 @@ impl Changes {
         let mut names = Vec::new();
         for (changed, name) in [
             (self.registration.is_some(), "key"),
-            (self.shortcuts, "menu"),
+            (self.shortcut.is_some(), "menu"),
             (self.autostart.is_some(), "run"),
         ] {
             if changed {
@@ -251,6 +287,7 @@ fn install(options: &Options, step: &dyn Fn(&str)) -> Result<()> {
     let mut changes = Changes::default();
     let Err(error) = install_steps(&dir, options, step, &mut changes) else {
         log.info("install_done", &[("dir", dir.to_string_lossy().as_ref().into())]);
+        logger::save(&dir.join("logs").join("app.log"));
         return Ok(());
     };
     log.error(
@@ -262,22 +299,28 @@ fn install(options: &Options, step: &dyn Fn(&str)) -> Result<()> {
         ],
     );
     if !fresh {
+        logger::save_failure();
         return Err(error); // programfilerna byts allt eller inget, så den tidigare versionen fungerar
     }
     rollback(&dir, changes);
-    Err(format!("{error}\n\nÄndringarna har ångrats.").into())
+    logger::save_failure();
+    Err(tr!(
+        "{error}\n\nÄndringarna har ångrats.",
+        "{error}\n\nThe changes have been undone."
+    )
+    .into())
 }
 
 fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &mut Changes) -> Result<()> {
     let app = dir.join(APP_EXE);
     let uninstaller = dir.join(UNINSTALL_EXE);
 
-    step("Stänger körande instans");
+    step(pick("Stänger körande instans", "Closing the running app"));
     process::stop(&app)?;
     changes.previous = installed_dir().filter(|previous| !files::same(previous, dir));
 
-    step("Kopierar filer");
-    fs::create_dir_all(dir).map_err(|e| format!("Kunde inte skapa {}: {e}", dir.display()))?;
+    step(pick("Kopierar filer", "Copying files"));
+    fs::create_dir_all(dir).map_err(|e| tr!("Kunde inte skapa {}: {e}", "Could not create {}: {e}", dir.display()))?;
     let source = process::exe_dir();
     if !files::same(&source, dir) {
         replace_files(&[
@@ -288,7 +331,7 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
 
     let old_autostart = registry::autostart();
     if options.autostart {
-        step("Aktiverar autostart");
+        step(pick("Aktiverar autostart", "Turning on autostart"));
         changes.autostart = Some(old_autostart);
         registry::set_autostart(Some(&quoted(&app)))?;
     } else if old_autostart.is_some() {
@@ -297,12 +340,16 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
     }
 
     if options.shortcuts {
-        step("Skapar genvägar i Startmenyn");
-        changes.shortcuts = true;
-        create_shortcuts(dir)?;
+        step(pick("Skapar genväg i Startmenyn", "Creating the Start menu shortcut"));
+        changes.shortcut = Some(shortcut().exists());
+        create_shortcut(dir)?;
+        remove_old_shortcuts();
     }
 
-    step("Registrerar i Appar och funktioner");
+    step(pick(
+        "Registrerar i Appar och funktioner",
+        "Registering in Installed apps",
+    ));
     changes.registration = Some(registry::registration());
     let size = [&app, &uninstaller]
         .iter()
@@ -313,14 +360,27 @@ fn install_steps(dir: &Path, options: &Options, step: &dyn Fn(&str), changes: &m
 
     if let Some(previous) = &changes.previous {
         // Den gamla installationen rörs först nu, när den nya är klar.
-        step("Tar bort tidigare installation");
-        if let Err(error) = process::stop(&previous.join(APP_EXE)).and_then(|()| schedule_delete(previous)) {
+        step(pick(
+            "Tar bort tidigare installation",
+            "Removing the previous installation",
+        ));
+        if let Err(error) = process::stop(&previous.join(APP_EXE)).and_then(|()| {
+            registry::forget_icon(&previous.join(APP_EXE));
+            schedule_delete(previous)
+        }) {
             logger::get().warning("remove_previous_failed", &[("error", error.to_string().into())]);
         }
     }
 
+    let settings = Settings::app();
+    if settings.language() != options.language
+        && let Err(error) = settings.set_language(options.language)
+    {
+        logger::get().warning("settings_save_failed", &[("error", error.to_string().into())]);
+    }
+
     if options.start_now {
-        step("Startar appen");
+        step(pick("Startar appen", "Starting the app"));
         if let Err(error) = process::start_detached(&app, dir) {
             // Installationen är klar även om appen inte gick att starta just nu.
             logger::get().error("start_failed", &[("error", error.to_string().into())]);
@@ -377,7 +437,7 @@ fn copy_and_swap(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
         // varje gång den installerade appen startas.
         fs::read(source)
             .and_then(|content| fs::write(with_suffix(target, ".new"), content))
-            .map_err(|e| format!("Kunde inte kopiera {}: {e}", source.display()))?;
+            .map_err(|e| tr!("Kunde inte kopiera {}: {e}", "Could not copy {}: {e}", source.display()))?;
     }
     // Ett ledigt namn: en tidigare undanflyttad fil kan fortfarande vara igång.
     let old_suffix = (1u32..)
@@ -395,7 +455,12 @@ fn copy_and_swap(copies: &[(PathBuf, PathBuf)]) -> Result<()> {
                     fs::remove_file(target)
                 };
             }
-            return Err(format!("Kunde inte ersätta {}: {error}", target.display()).into());
+            return Err(tr!(
+                "Kunde inte ersätta {}: {error}",
+                "Could not replace {}: {error}",
+                target.display()
+            )
+            .into());
         }
         done.push((target, old.exists()));
     }
@@ -415,16 +480,9 @@ fn swap(target: &Path, old: &Path) -> std::io::Result<()> {
     })
 }
 
-fn create_shortcuts(dir: &Path) -> Result<()> {
-    let menu = start_menu_dir();
-    for (name, target, arguments) in [
-        (format!("{APP_NAME}.lnk"), APP_EXE, ""),
-        (format!("Avinstallera {APP_NAME}.lnk"), UNINSTALL_EXE, "--uninstall"),
-    ] {
-        files::create_shortcut(&menu.join(&name), &dir.join(target), arguments, dir)
-            .map_err(|e| format!("Kunde inte skapa genväg {name}: {e}"))?;
-    }
-    Ok(())
+fn create_shortcut(dir: &Path) -> Result<()> {
+    files::create_shortcut(&shortcut(), &dir.join(APP_EXE), dir)
+        .map_err(|e| tr!("Kunde inte skapa genvägen: {e}", "Could not create the shortcut: {e}").into())
 }
 
 fn rollback(dir: &Path, changes: Changes) {
@@ -448,12 +506,12 @@ fn rollback(dir: &Path, changes: Changes) {
     if let Some(old) = changes.registration {
         warn("rollback_uninstall_key_failed", registry::restore_registration(old));
     }
-    if changes.shortcuts {
+    if let Some(existed) = changes.shortcut {
         match &changes.previous {
-            // Genvägarna tillhör den äldre installationen, som finns kvar.
-            Some(previous) => warn("rollback_shortcuts_failed", create_shortcuts(previous)),
-            None => {
-                let _ = fs::remove_dir_all(start_menu_dir());
+            // Genvägen tillhör den äldre installationen, som finns kvar.
+            Some(previous) if existed => warn("rollback_shortcut_failed", create_shortcut(previous)),
+            _ => {
+                let _ = fs::remove_file(shortcut());
             }
         }
     }
@@ -466,24 +524,33 @@ fn rollback(dir: &Path, changes: Changes) {
 // ---------------------------------------------------------------- avinstallation
 
 fn uninstall(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
+    uninstall_steps(dir, step).inspect_err(|error| {
+        logger::get().error("uninstall_failed", &[("error", error.to_string().into())]);
+        logger::save_failure();
+    })
+}
+
+fn uninstall_steps(dir: &Path, step: &dyn Fn(&str)) -> Result<()> {
     let log = logger::get();
     log.info("uninstall_start", &[("dir", dir.to_string_lossy().as_ref().into())]);
-    step("Stänger körande instans");
+    step(pick("Stänger körande instans", "Closing the running app"));
     process::stop(&dir.join(APP_EXE))?;
 
-    step("Tar bort autostart");
+    step(pick("Tar bort autostart", "Removing autostart"));
     registry::set_autostart(None)?;
+    registry::forget_autostart_choice();
 
-    step("Tar bort genvägar");
-    let _ = fs::remove_dir_all(start_menu_dir());
+    step(pick("Tar bort genvägen", "Removing the shortcut"));
+    remove_shortcut();
 
-    step("Tar bort registerpost");
+    step(pick("Tar bort registerpost", "Removing the registry entry"));
     registry::restore_registration(None)?;
+    registry::forget_icon(&dir.join(APP_EXE));
     if let Err(error) = Settings::app().remove() {
         log.warning("remove_settings_failed", &[("error", error.to_string().into())]);
     }
 
-    step("Tar bort programfiler");
+    step(pick("Tar bort programfiler", "Removing program files"));
     schedule_delete(dir)?;
     log.info("uninstall_done", &[]);
     Ok(())

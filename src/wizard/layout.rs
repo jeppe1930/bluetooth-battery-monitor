@@ -3,6 +3,7 @@
 use super::canvas::{Color, Font, Rect};
 use super::{Mode, Page};
 use crate::installer::{APP_NAME, APP_VERSION};
+use crate::logic::lang::{self, Lang, pick, tr};
 
 /// Sidopanelen ser likadan ut i ljust och mörkt läge.
 pub const SIDEBAR: Color = 0x0F172A;
@@ -71,14 +72,36 @@ pub static DARK: Palette = Palette {
 pub const SIZE: (f64, f64) = (780.0, 520.0);
 /// Luft runt varje textrad, i pixlar oavsett skala.
 const LABEL_PAD: i32 = 3;
+/// Språkvalets delar.
+const LANGUAGES: [&str; 3] = ["Eng", " / ", "Sv"];
+
+/// Språkvalets delar med färg. Det valda språket är vitt.
+pub fn language_parts() -> [(&'static str, Color); 3] {
+    let color = |lang| if lang::get() == lang { WHITE } else { SIDEBAR_TEXT };
+    let [english, separator, swedish] = LANGUAGES;
+    [
+        (english, color(Lang::English)),
+        (separator, SIDEBAR_TEXT),
+        (swedish, color(Lang::Swedish)),
+    ]
+}
+
 /// Största radlängd, vid 96 DPI.
 const WRAP: f64 = 476.0;
 
-pub const CHECKBOXES: [&str; 3] = [
-    "Starta automatiskt när jag loggar in i Windows",
-    "Skapa genvägar i Startmenyn",
-    "Starta appen när installationen är klar",
-];
+pub fn checkboxes() -> [&'static str; 3] {
+    [
+        pick(
+            "Starta automatiskt när jag loggar in i Windows",
+            "Start automatically when I sign in to Windows",
+        ),
+        pick("Skapa en genväg i Startmenyn", "Create a Start menu shortcut"),
+        pick(
+            "Starta appen när installationen är klar",
+            "Start the app when the installation is done",
+        ),
+    ]
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -87,16 +110,18 @@ pub enum Action {
     Back,
     Primary,
     Cancel,
+    Language,
 }
 
 impl Action {
     /// I den ordning som Tab går.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::UninstallInstead,
         Self::Browse,
         Self::Back,
         Self::Primary,
         Self::Cancel,
+        Self::Language,
     ];
 }
 
@@ -126,6 +151,8 @@ pub enum Item {
     },
     /// Klickbar text.
     Link(Rect, String, Action),
+    /// Språkvalet, med det valda språket markerat.
+    Language(Rect),
 }
 
 /// Platser för de riktiga kontrollerna på sidan Alternativ.
@@ -155,7 +182,7 @@ pub struct View<'a> {
     pub done_steps: &'a [String],
     pub current_step: Option<&'a str>,
     pub error: Option<&'a str>,
-    pub log_dir: &'a str,
+    pub log_file: &'a str,
 }
 
 pub struct Layout<'a> {
@@ -193,8 +220,11 @@ pub fn build(view: &View, scale: f64, measure: &dyn Fn(Font, &str, i32) -> (i32,
         Page::Options => controls = Some(l.options(view)),
         Page::Confirm => l.confirm(view),
         Page::Nothing => l.heading(
-            "Ingenting att avinstallera",
-            &format!("{APP_NAME} är inte installerat för det här kontot."),
+            pick("Ingenting att avinstallera", "Nothing to uninstall"),
+            &tr!(
+                "{APP_NAME} är inte installerat för det här kontot.",
+                "{APP_NAME} is not installed for this account."
+            ),
         ),
         Page::Working => l.working(view),
         Page::Done => l.done(view),
@@ -246,9 +276,18 @@ impl Layout<'_> {
 
     /// Returnerar panelens bredd, som styrs av den bredaste texten.
     fn sidebar(&mut self, view: &View) -> i32 {
-        let steps: &[&str] = match view.mode {
-            Mode::Install => &["Välkommen", "Alternativ", "Installerar", "Klart"],
-            Mode::Uninstall => &["Bekräfta", "Avinstallerar", "Klart"],
+        let steps = match view.mode {
+            Mode::Install => vec![
+                pick("Välkommen", "Welcome"),
+                pick("Alternativ", "Options"),
+                pick("Installerar", "Installing"),
+                pick("Klart", "Done"),
+            ],
+            Mode::Uninstall => vec![
+                pick("Bekräfta", "Confirm"),
+                pick("Avinstallerar", "Uninstalling"),
+                pick("Klart", "Done"),
+            ],
         };
         let current = match view.page {
             Page::Welcome | Page::Confirm | Page::Nothing => 0,
@@ -288,6 +327,12 @@ impl Layout<'_> {
         self.label_at(x, version_y, i32::MAX / 2, Font::Small, &version, VERSION_TEXT);
 
         let width = right + x;
+        // Under arbetet och efteråt finns inget kvar att välja.
+        if !matches!(view.page, Page::Working | Page::Done) {
+            let (w, h) = (self.measure)(Font::Small, &LANGUAGES.concat(), i32::MAX / 2);
+            let rect = Rect::new(width - self.s(24.0) - w, version_y + LABEL_PAD, w, h);
+            self.items.push(Item::Language(rect));
+        }
         self.items
             .insert(0, Item::Fill(Rect::new(0, 0, width, height), SIDEBAR));
         width
@@ -312,30 +357,30 @@ impl Layout<'_> {
 
         // Från vänster till höger: text, vad knappen gör, primär, aktiv.
         let ready = view.validation.is_ok();
-        let buttons: &[(&str, Action, bool, bool)] = match view.page {
-            Page::Welcome => &[
-                ("Nästa", Action::Primary, true, true),
-                ("Avbryt", Action::Cancel, false, true),
+        let buttons: Vec<(&str, Action, bool, bool)> = match view.page {
+            Page::Welcome => vec![
+                (pick("Nästa", "Next"), Action::Primary, true, true),
+                (pick("Avbryt", "Cancel"), Action::Cancel, false, true),
             ],
-            Page::Options => &[
-                ("Tillbaka", Action::Back, false, true),
-                ("Installera", Action::Primary, true, ready),
-                ("Avbryt", Action::Cancel, false, true),
+            Page::Options => vec![
+                (pick("Tillbaka", "Back"), Action::Back, false, true),
+                (pick("Installera", "Install"), Action::Primary, true, ready),
+                (pick("Avbryt", "Cancel"), Action::Cancel, false, true),
             ],
-            Page::Confirm => &[
-                ("Avinstallera", Action::Primary, true, true),
-                ("Avbryt", Action::Cancel, false, true),
+            Page::Confirm => vec![
+                (pick("Avinstallera", "Uninstall"), Action::Primary, true, true),
+                (pick("Avbryt", "Cancel"), Action::Cancel, false, true),
             ],
-            Page::Working => &[],
-            Page::Nothing => &[("Stäng", Action::Primary, true, true)],
-            Page::Done if view.error.is_some() => &[
-                ("Öppna loggmapp", Action::Back, false, true),
-                ("Stäng", Action::Primary, true, true),
+            Page::Working => vec![],
+            Page::Nothing => vec![(pick("Stäng", "Close"), Action::Primary, true, true)],
+            Page::Done if view.error.is_some() => vec![
+                (pick("Visa loggen", "Show log"), Action::Back, false, true),
+                (pick("Stäng", "Close"), Action::Primary, true, true),
             ],
-            Page::Done => &[("Slutför", Action::Primary, true, true)],
+            Page::Done => vec![(pick("Slutför", "Finish"), Action::Primary, true, true)],
         };
         let mut right = width - self.s(24.0);
-        for &(text, action, primary, enabled) in buttons.iter().rev() {
+        for (text, action, primary, enabled) in buttons.into_iter().rev() {
             if action != Action::Cancel {
                 right -= self.s(8.0);
             }
@@ -349,14 +394,29 @@ impl Layout<'_> {
 
     fn welcome(&mut self, view: &View) {
         self.heading(
-            "Välkommen",
-            "Se batterinivån för dina Bluetooth-enheter direkt i aktivitetsfältet.",
+            pick("Välkommen", "Welcome"),
+            pick(
+                "Se batterinivån för dina Bluetooth-enheter direkt i aktivitetsfältet.",
+                "See the battery level of your Bluetooth devices right in the taskbar.",
+            ),
         );
         for line in [
-            "Visar lägsta nivå som ikon och alla enheter i menyn",
-            "Stöd för AirPods (vänster, höger och fodral)",
-            "Notis när en enhet börjar bli tom",
-            "Installeras för ditt konto, ingen administratör behövs",
+            pick(
+                "Visar lägsta nivå som ikon och alla enheter i menyn",
+                "Shows the lowest level as an icon and all devices in the menu",
+            ),
+            pick(
+                "Stöd för AirPods (vänster, höger och fodral)",
+                "Supports AirPods (left, right and case)",
+            ),
+            pick(
+                "Notis när en enhet börjar bli tom",
+                "Notifies you when a device is running low",
+            ),
+            pick(
+                "Installeras för ditt konto, ingen administratör behövs",
+                "Installs for your account only, no administrator needed",
+            ),
         ] {
             let y = self.y + self.s(4.0);
             let mark = self.label_at(self.x, y, self.width, Font::Bold, "✓", self.palette.success);
@@ -365,7 +425,10 @@ impl Layout<'_> {
             self.y = mark.bottom().max(text.bottom()) + self.s(4.0);
         }
         let Some(existing) = view.existing else { return };
-        let text = format!("Redan installerad i:\n{existing}\nInstallationen uppdateras.");
+        let text = tr!(
+            "Redan installerad i:\n{existing}\nInstallationen uppdateras.",
+            "Already installed in:\n{existing}\nThe installation will be updated."
+        );
         let top = self.y + self.s(18.0);
         let (pad_x, pad_y) = (self.s(14.0), self.s(10.0));
         let wrap = self.s(450.0);
@@ -376,18 +439,29 @@ impl Layout<'_> {
         ));
         self.label_at(self.x + pad_x, top + pad_y, wrap, Font::Small, &text, self.palette.text);
 
-        let link = "Avinstallera i stället";
+        let link = pick("Avinstallera i stället", "Uninstall instead");
         let (w, h) = (self.measure)(Font::Small, link, self.width);
         let rect = Rect::new(self.x + LABEL_PAD, top + height + self.s(10.0) + LABEL_PAD, w, h);
         self.items.push(Item::Link(rect, link.into(), Action::UninstallInstead));
     }
 
     fn options(&mut self, view: &View) -> Controls {
-        self.heading("Alternativ", "Välj var appen ska installeras och hur den ska startas.");
-        self.label(0.0, Font::Bold, "Installationsmapp", self.palette.text);
+        self.heading(
+            pick("Alternativ", "Options"),
+            pick(
+                "Välj var appen ska installeras och hur den ska startas.",
+                "Choose where to install the app and how to start it.",
+            ),
+        );
+        self.label(
+            0.0,
+            Font::Bold,
+            pick("Installationsmapp", "Installation folder"),
+            self.palette.text,
+        );
         self.make_label(Label::Field);
         let y = self.y + self.s(6.0);
-        let browse = "Bläddra…";
+        let browse = pick("Bläddra…", "Browse…");
         let (text_width, text_height) = (self.measure)(Font::Body, browse, i32::MAX / 2);
         let (w, h) = (text_width + 38, text_height + 18);
         let field_height = text_height + 2 * self.s(6.0) + 2 * LABEL_PAD;
@@ -402,7 +476,7 @@ impl Layout<'_> {
         };
         self.label(6.0, Font::Small, message, color);
         self.y += self.s(16.0);
-        let checks = CHECKBOXES.map(|text| {
+        let checks = checkboxes().map(|text| {
             let (w, h) = (self.measure)(Font::Body, text, self.width);
             let rect = Rect::new(self.x + 2, self.y + self.s(4.0), w + self.s(30.0), h + 2 * LABEL_PAD);
             self.y = rect.bottom() + self.s(4.0);
@@ -412,13 +486,27 @@ impl Layout<'_> {
     }
 
     fn confirm(&mut self, view: &View) {
-        self.heading("Avinstallera", &format!("{APP_NAME} tas bort från den här datorn."));
-        self.label(0.0, Font::Bold, "Följande tas bort", self.palette.text);
+        self.heading(
+            pick("Avinstallera", "Uninstall"),
+            &tr!(
+                "{APP_NAME} tas bort från den här datorn.",
+                "{APP_NAME} will be removed from this computer."
+            ),
+        );
+        self.label(
+            0.0,
+            Font::Bold,
+            pick("Följande tas bort", "The following will be removed"),
+            self.palette.text,
+        );
         self.y += self.s(6.0);
         for line in [
             view.existing.unwrap_or_default(),
-            "Autostart, genvägar, inställningar och registerpost",
-            "Loggfiler",
+            pick(
+                "Autostart, genväg, inställningar och registerpost",
+                "Autostart, shortcut, settings and registry entry",
+            ),
+            pick("Loggfiler", "Log files"),
         ] {
             self.label(2.0, Font::Body, &format!("•   {line}"), self.palette.text);
             self.y += self.s(2.0);
@@ -427,10 +515,16 @@ impl Layout<'_> {
 
     fn working(&mut self, view: &View) {
         let title = match view.mode {
-            Mode::Install => "Installerar…",
-            Mode::Uninstall => "Avinstallerar…",
+            Mode::Install => pick("Installerar…", "Installing…"),
+            Mode::Uninstall => pick("Avinstallerar…", "Uninstalling…"),
         };
-        self.heading(title, "Det här tar en liten stund. Stäng inte fönstret.");
+        self.heading(
+            title,
+            pick(
+                "Det här tar en liten stund. Stäng inte fönstret.",
+                "This takes a moment. Do not close the window.",
+            ),
+        );
         let bar = Rect::new(self.x, self.y, self.s(480.0), self.s(8.0));
         self.items.push(Item::Progress(bar));
         self.y = bar.bottom() + self.s(16.0);
@@ -460,9 +554,9 @@ impl Layout<'_> {
         self.y = y + size + self.s(14.0);
 
         let title = match (view.error, view.mode) {
-            (Some(_), _) => "Något gick fel",
-            (None, Mode::Uninstall) => "Avinstallationen är klar",
-            (None, Mode::Install) => "Installationen är klar",
+            (Some(_), _) => pick("Något gick fel", "Something went wrong"),
+            (None, Mode::Uninstall) => pick("Avinstallationen är klar", "The app has been uninstalled"),
+            (None, Mode::Install) => pick("Installationen är klar", "The installation is complete"),
         };
         self.label(0.0, Font::Title, title, self.palette.text);
         self.make_label(Label::Heading);
@@ -472,23 +566,26 @@ impl Layout<'_> {
                 self.label(
                     8.0,
                     Font::Body,
-                    &format!("Loggen finns i {}", view.log_dir),
+                    &tr!("Loggen finns i {}", "The log is in {}", view.log_file),
                     self.palette.muted,
                 );
             }
             (None, Mode::Uninstall) => self.label(
                 8.0,
                 Font::Body,
-                &format!("{APP_NAME} är borttaget."),
+                &tr!("{APP_NAME} är borttaget.", "{APP_NAME} has been removed."),
                 self.palette.muted,
             ),
             (None, Mode::Install) => {
-                let hint = "Ikonen visas i aktivitetsfältet. Om du inte ser den, klicka på pilen (^) och dra ut den.";
+                let hint = pick(
+                    "Ikonen visas i aktivitetsfältet. Om du inte ser den, klicka på pilen (^) och dra ut den.",
+                    "The icon is shown in the taskbar. If you don't see it, click the arrow (^) and drag it out.",
+                );
                 self.label(8.0, Font::Body, hint, self.palette.muted);
                 self.label(
                     8.0,
                     Font::Body,
-                    &format!("Installerad i {}", view.dir),
+                    &tr!("Installerad i {}", "Installed in {}", view.dir),
                     self.palette.muted,
                 );
             }

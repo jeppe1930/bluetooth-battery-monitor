@@ -41,7 +41,7 @@ impl Backend for Demo {
     fn is_app_dir(&self, _: &Path) -> bool {
         false
     }
-    fn log_dir(&self) -> PathBuf {
+    fn log_file(&self) -> PathBuf {
         "C:\\Logg".into()
     }
     fn install(&self, options: &Options, step: &dyn Fn(&str)) -> Result<()> {
@@ -217,6 +217,7 @@ fn install_with_the_keyboard() {
         ui.button(Action::Back),
         ui.button(Action::Primary),
         ui.button(Action::Cancel),
+        ui.button(Action::Language),
         ID_FIELD,
     ];
     for id in order {
@@ -325,6 +326,8 @@ fn update_can_switch_to_uninstall() {
     ui.press(VK_TAB);
     ui.wait_focus(ui.button(Action::Cancel));
     ui.press(VK_TAB);
+    ui.wait_focus(ui.button(Action::Language));
+    ui.press(VK_TAB);
     ui.wait_focus(ui.button(Action::UninstallInstead));
     ui.press(VK_RETURN);
     ui.wait_page("Avinstallera");
@@ -333,6 +336,40 @@ fn update_can_switch_to_uninstall() {
     ui.wait_page("Avinstallationen är klar");
     ui.press(VK_RETURN);
     assert_eq!(ui.exit_code(), 0);
+}
+
+#[test]
+fn language_changes_everything_and_reaches_the_installation() {
+    let demo = Demo::default();
+    let ui = Ui::open(Mode::Install, demo.clone(), true);
+    ui.press(VK_RETURN);
+    ui.wait_page("Alternativ");
+    let press_language = || {
+        let id = ui.button(Action::Language);
+        // SAFETY: fönstret är vårt.
+        unsafe {
+            SendMessageW(
+                ui.window,
+                WM_COMMAND,
+                Some(WPARAM(id)),
+                Some(LPARAM(ui.control(id).0 as isize)),
+            )
+        };
+    };
+    press_language();
+    ui.wait_page("Options\nChoose where to install");
+    assert_eq!(text(ui.window), "Bluetooth Battery Monitor – Setup");
+    assert_eq!(text(ui.control(ID_CHECK + 1)), "Create a Start menu shortcut");
+    assert_eq!(text(ui.control(ui.button(Action::Primary))), "Install");
+    press_language();
+    ui.wait_page("Alternativ");
+    press_language();
+    ui.wait_page("Options");
+    ui.press(VK_RETURN);
+    ui.wait_page("The installation is complete");
+    ui.press(VK_RETURN);
+    assert_eq!(ui.exit_code(), 0);
+    assert_eq!(demo.installed.lock().unwrap().as_ref().unwrap().language, Lang::English);
 }
 
 /// Namnen som skärmläsare får genom UI Automation.
@@ -351,7 +388,7 @@ fn screen_reader_names() {
         String::from_utf16_lossy(&automation.ElementFromHandle(control).unwrap().CurrentName().unwrap())
     };
     assert_eq!(name(ui.control(ID_FIELD)), "Installationsmapp");
-    for (i, expected) in layout::CHECKBOXES.iter().enumerate() {
+    for (i, expected) in layout::checkboxes().iter().enumerate() {
         assert_eq!(name(ui.control(ID_CHECK + i)), *expected);
     }
     for (action, expected) in [
@@ -359,6 +396,7 @@ fn screen_reader_names() {
         (Action::Back, "Tillbaka"),
         (Action::Primary, "Installera"),
         (Action::Cancel, "Avbryt"),
+        (Action::Language, "Switch to English"),
     ] {
         assert_eq!(name(ui.control(ui.button(action))), expected);
     }
@@ -372,7 +410,12 @@ fn screen_reader_names() {
 fn every_page_fits() {
     let long_dir = format!("C:\\{}", "lång mapp\\".repeat(15));
     let steps: Vec<String> = (1..=6).map(|i| format!("Steg nummer {i}")).collect();
-    for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0] {
+    let scales = [1.0, 1.25, 1.5, 1.75, 2.0, 3.0];
+    for (scale, language) in scales
+        .into_iter()
+        .flat_map(|s| [(s, Lang::Swedish), (s, Lang::English)])
+    {
+        lang::set(language);
         let fonts = Fonts::new(scale);
         for (page, mode, error) in [
             (Page::Welcome, Mode::Install, None),
@@ -398,7 +441,7 @@ fn every_page_fits() {
                 done_steps: &steps,
                 current_step: Some("Startar appen"),
                 error,
-                log_dir: &long_dir,
+                log_file: &long_dir,
             };
             let built = layout::build(&view, scale, &|font, text, wrap| {
                 canvas::measure(HWND::default(), &fonts, font, text, wrap)

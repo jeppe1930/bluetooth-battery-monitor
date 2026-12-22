@@ -34,6 +34,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::installer::{APP_ID, APP_NAME};
 use crate::logic::icon::Image;
+use crate::logic::lang::{self, Lang, pick};
 use crate::logic::logo;
 use crate::logic::record::Log;
 use crate::win::{Result, files, logger, register_class};
@@ -74,6 +75,7 @@ pub struct Options {
     pub autostart: bool,
     pub shortcuts: bool,
     pub start_now: bool,
+    pub language: Lang,
 }
 
 /// Det som wizarden styr. `install` och `uninstall` körs på en egen tråd och rapporterar steg.
@@ -82,7 +84,8 @@ pub trait Backend: Send + Sync + 'static {
     fn default_dir(&self) -> String;
     fn validate(&self, dir: &str) -> std::result::Result<String, String>;
     fn is_app_dir(&self, dir: &Path) -> bool;
-    fn log_dir(&self) -> PathBuf;
+    /// Dit loggen sparas om något går fel.
+    fn log_file(&self) -> PathBuf;
     fn install(&self, options: &Options, step: &dyn Fn(&str)) -> Result<()>;
     fn uninstall(&self, step: &dyn Fn(&str)) -> Result<()>;
 }
@@ -207,17 +210,32 @@ impl Wizard {
 
     fn start(&self, mode: Mode) {
         self.mode.set(mode);
-        let kind = match mode {
-            Mode::Install => "Installation",
-            Mode::Uninstall => "Avinstallation",
-        };
-        // SAFETY: strängen lever under anropet.
-        let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(format!("{APP_NAME} – {kind}"))) };
+        self.set_title();
         self.go(match mode {
             Mode::Install => Page::Welcome,
             Mode::Uninstall if self.existing.is_some() => Page::Confirm,
             Mode::Uninstall => Page::Nothing,
         });
+    }
+
+    fn set_title(&self) {
+        let kind = match self.mode.get() {
+            Mode::Install => pick("Installation", "Setup"),
+            Mode::Uninstall => pick("Avinstallation", "Uninstall"),
+        };
+        // SAFETY: strängen lever under anropet.
+        let _ = unsafe { SetWindowTextW(self.window, &HSTRING::from(format!("{APP_NAME} – {kind}"))) };
+    }
+
+    /// Byter språk på sidan som visas. Valet sparas när appen installeras.
+    fn switch_language(&self) {
+        lang::set(lang::get().other());
+        self.set_title();
+        self.validate();
+        let spoken = self.refresh();
+        // SAFETY: kontrollen är vår. Bara markeringen har ändrats, så den ritas inte om av sig själv.
+        let _ = unsafe { InvalidateRect(Some(self.handles.button(Action::Language)), None, false) };
+        self.handles.announce(&spoken);
     }
 
     fn go(&self, page: Page) {
@@ -249,7 +267,7 @@ impl Wizard {
                 self.done_steps.borrow(),
                 self.current_step.borrow(),
             );
-            let log_dir = self.backend.log_dir();
+            let log_file = self.backend.log_file();
             let view = View {
                 palette: self.palette,
                 mode: self.mode.get(),
@@ -260,7 +278,7 @@ impl Wizard {
                 done_steps: &done,
                 current_step: current.as_deref(),
                 error: error.as_deref(),
-                log_dir: &log_dir.to_string_lossy(),
+                log_file: &log_file.to_string_lossy(),
             };
             layout::build(&view, self.scale, &|font, text, wrap| {
                 canvas::measure(self.window, &self.fonts, font, text, wrap)
@@ -317,6 +335,11 @@ impl Wizard {
                         true,
                     );
                 }
+                Item::Language(rect) => {
+                    let name = pick("Switch to English", "Byt till svenska");
+                    let button = self.handles.button(Action::Language);
+                    place(button, rect.inset(-LABEL_MARGIN), Some(name), true);
+                }
                 _ => {}
             }
         }
@@ -325,8 +348,8 @@ impl Wizard {
             let line = canvas::measure(self.window, &self.fonts, Font::Body, "X", 1000).1;
             let field = Rect::new(c.field.x + 3, c.field.y + (c.field.h - line) / 2, c.field.w - 6, line);
             place(self.handles.field, field, None, true);
-            for (check, rect) in self.handles.checks.into_iter().zip(c.checks) {
-                place(check, rect, None, true);
+            for ((check, rect), text) in self.handles.checks.into_iter().zip(c.checks).zip(layout::checkboxes()) {
+                place(check, rect, Some(text), true);
             }
         }
         wanted
@@ -414,10 +437,11 @@ impl Wizard {
             (Action::Primary, Page::Confirm) => self.work(),
             (Action::Primary, Page::Nothing | Page::Done) => self.close(),
             (Action::Back, Page::Options) => self.go(Page::Welcome),
-            (Action::Back, Page::Done) => open_folder(&self.backend.log_dir()),
+            (Action::Back, Page::Done) => open(&self.backend.log_file()),
             (Action::Browse, Page::Options) => self.browse(),
             (Action::UninstallInstead, Page::Welcome) => self.start(Mode::Uninstall),
             (Action::Cancel, _) => self.cancel(),
+            (Action::Language, page) if !matches!(page, Page::Working | Page::Done) => self.switch_language(),
             _ => {}
         }
     }
@@ -425,11 +449,18 @@ impl Wizard {
     fn cancel(&self) {
         match self.page.get() {
             Page::Working => {
-                self.message("Vänta tills åtgärden är klar.", MB_OK | MB_ICONINFORMATION);
+                self.message(
+                    pick("Vänta tills åtgärden är klar.", "Please wait until this is done."),
+                    MB_OK | MB_ICONINFORMATION,
+                );
             }
             Page::Nothing | Page::Done => self.close(),
             _ => {
-                if self.message("Vill du avbryta?", MB_YESNO | MB_ICONQUESTION) == IDYES {
+                if self.message(
+                    pick("Vill du avbryta?", "Do you want to cancel?"),
+                    MB_YESNO | MB_ICONQUESTION,
+                ) == IDYES
+                {
                     logger::get().info("wizard_cancelled", &[]);
                     self.close();
                 }
@@ -455,6 +486,7 @@ impl Wizard {
             autostart: self.checked(0),
             shortcuts: self.checked(1),
             start_now: self.checked(2),
+            language: lang::get(),
         };
         let mode = self.mode.get();
         let (sender, receiver) = mpsc::channel();
@@ -465,6 +497,7 @@ impl Wizard {
         // Avbryts tråden av en panik stängs kanalen, och `poll` visar det som ett fel.
         std::thread::spawn(move || {
             files::init_com();
+            lang::set(options.language);
             let log = logger::get();
             let step = |message: &str| {
                 log.info("step", &[("step", message.into())]);
@@ -505,7 +538,9 @@ impl Wizard {
                     self.bar_target.set(fraction.min(0.97));
                 }
                 Ok(Progress::Finished(error)) => self.finish(error),
-                Err(TryRecvError::Disconnected) => self.finish(Some("Ett oväntat fel inträffade.".into())),
+                Err(TryRecvError::Disconnected) => self.finish(Some(
+                    pick("Ett oväntat fel inträffade.", "An unexpected error occurred.").into(),
+                )),
                 Err(TryRecvError::Empty) => break,
             }
             changed = true;
@@ -601,7 +636,7 @@ impl Wizard {
                 }
             }
             // Egna kontroller, som ritas av `draw_control`.
-            Item::Label(..) | Item::Button { .. } | Item::Link(..) => {}
+            Item::Label(..) | Item::Button { .. } | Item::Link(..) | Item::Language(_) => {}
         }
     }
 
@@ -625,6 +660,17 @@ impl Wizard {
                     canvas.text(&self.fonts, Font::Small, area.inset(LABEL_MARGIN), text, p.link);
                     if focused {
                         canvas.outline(area, 1, p.link);
+                    }
+                }
+                Item::Language(_) if self.handles.button(Action::Language) == control => {
+                    canvas.fill(area, layout::SIDEBAR);
+                    let mut place = area.inset(LABEL_MARGIN);
+                    for (text, color) in layout::language_parts() {
+                        canvas.text(&self.fonts, Font::Small, place, text, color);
+                        place.x += canvas::measure(self.window, &self.fonts, Font::Small, text, i32::MAX / 2).0;
+                    }
+                    if focused {
+                        canvas.outline(area, 1, layout::WHITE);
                     }
                 }
                 Item::Button {
@@ -676,7 +722,7 @@ impl Wizard {
         } else {
             canvas.framed(check, p.page, p.border);
         }
-        let text = layout::CHECKBOXES[index];
+        let text = layout::checkboxes()[index];
         let (w, h) = canvas::measure(self.window, &self.fonts, Font::Body, text, i32::MAX / 2);
         let label = Rect::new(side + self.s(4.0), (area.h - h) / 2, w, h);
         canvas.text(&self.fonts, Font::Body, label, text, p.text);
@@ -918,7 +964,7 @@ fn pick_folder(owner: HWND, start: Option<&Path>) -> Option<PathBuf> {
     pick().ok()
 }
 
-fn open_folder(dir: &Path) {
+fn open(file: &Path) {
     // SAFETY: strängarna lever under anropet.
-    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(dir), None, None, SW_SHOWNORMAL) };
+    unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(file), None, None, SW_SHOWNORMAL) };
 }

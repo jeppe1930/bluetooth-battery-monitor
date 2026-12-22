@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -24,6 +24,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::settings::Settings;
 use super::{Result, ble, logger, register_class, update};
+use crate::logic::lang::{self, Lang};
 use crate::logic::low_battery::{self, LowBattery, THRESHOLDS};
 use crate::logic::record::Log;
 use crate::logic::{Reading, Status, icon, lowest, text};
@@ -38,6 +39,7 @@ const ID_QUIT: usize = 2;
 const ID_BLUETOOTH_SETTINGS: usize = 3;
 const ID_NEW_VERSION: usize = 4;
 const ID_UPDATE_CHECK: usize = 5;
+const ID_LANGUAGE: usize = 6;
 /// Plus gränsen i procent.
 const ID_THRESHOLD: usize = 100;
 
@@ -48,6 +50,31 @@ enum Wake {
     Radio,
     /// Kräver ingen ny läsning.
     Settings,
+    /// Enheternas namn kan vara översatta, så de läses på nytt, men utan att radion skannar.
+    Language,
+}
+
+/// Inställningarna som arbetstråden också behöver.
+struct Shared {
+    threshold: AtomicU8,
+    english: AtomicBool,
+}
+
+impl Shared {
+    fn new(settings: &Settings) -> Self {
+        Self {
+            threshold: AtomicU8::new(settings.threshold()),
+            english: AtomicBool::new(settings.language() == Lang::English),
+        }
+    }
+
+    fn language(&self) -> Lang {
+        if self.english.load(Ordering::Relaxed) {
+            Lang::English
+        } else {
+            Lang::Swedish
+        }
+    }
 }
 
 /// Låter läsningen av enheter be om en ny läsning från en annan tråd.
@@ -101,7 +128,7 @@ struct Tray {
     waker: Waker,
     status: Cell<Status>,
     settings: Settings,
-    threshold: Arc<AtomicU8>,
+    shared: Arc<Shared>,
     new_version: RefCell<Option<String>>,
     /// Om den senaste notisen gällde en ny version, så att ett klick på den öppnar nedladdningen.
     update_note: Cell<bool>,
@@ -138,10 +165,10 @@ pub fn run(
 
     // HWND får inte flyttas mellan trådar som typ, men PostMessage får anropas från vilken tråd som helst.
     let target = window.0 as usize;
-    let threshold = Arc::clone(&tray.threshold);
+    let shared = Arc::clone(&tray.shared);
     let reading_tx = message_tx.clone();
     thread::Builder::new().name("poller".into()).spawn(move || {
-        poll(source, &wakes, &waker, &threshold, |update| {
+        poll(source, &wakes, &waker, &shared, |update| {
             post(&reading_tx, target, Message::Reading(update));
         });
     })?;
@@ -181,7 +208,7 @@ fn poll(
     mut source: impl FnMut(&Waker, bool) -> Result<Reading>,
     wakes: &Receiver<Wake>,
     waker: &Waker,
-    threshold: &AtomicU8,
+    shared: &Shared,
     mut publish: impl FnMut(Update),
 ) {
     let log = logger::get();
@@ -189,6 +216,7 @@ fn poll(
     let mut latest = Reading::default();
     let (mut read, mut force) = (true, false);
     loop {
+        lang::set(shared.language());
         if read {
             match source(waker, force) {
                 Ok(reading) => {
@@ -201,15 +229,13 @@ fn poll(
                 }
             }
         }
-        publish(summarize(&latest, &mut low, threshold.load(Ordering::Relaxed)));
+        publish(summarize(&latest, &mut low, shared.threshold.load(Ordering::Relaxed)));
         (read, force) = match wakes.recv_timeout(REFRESH) {
             Ok(first) => {
                 // Flera klick ger en uppdatering.
-                let wanted = std::iter::once(first)
-                    .chain(wakes.try_iter())
-                    .filter(|&w| w != Wake::Settings);
-                let read = wanted.count() > 0;
-                (read, read)
+                let all: Vec<Wake> = std::iter::once(first).chain(wakes.try_iter()).collect();
+                let force = all.iter().any(|w| matches!(w, Wake::User | Wake::Radio));
+                (force || all.contains(&Wake::Language), force)
             }
             Err(RecvTimeoutError::Timeout) => (true, false),
             Err(RecvTimeoutError::Disconnected) => return,
@@ -228,7 +254,7 @@ fn log_reading(reading: &Reading) {
                 devices.iter().filter(|d| d.battery.is_some()).count().into(),
             ),
             ("lowest", lowest(devices).into()),
-            ("bluetooth", text::status(reading.status).unwrap_or("OK").into()),
+            ("bluetooth", format!("{:?}", reading.status).into()),
         ],
     );
 }
@@ -242,7 +268,7 @@ fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
                 "low_battery",
                 &[("device", device.name.as_str().into()), ("battery", battery.into())],
             );
-            (device.name.clone(), text::notification(&device.name, battery))
+            (device.name.clone(), text::low_battery(&device.name, battery))
         })
         .collect();
     Update {
@@ -257,7 +283,9 @@ fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
 
 impl Tray {
     fn new(settings: Settings, messages: Receiver<Message>, waker: Waker) -> Result<Self> {
-        let threshold = settings.threshold();
+        let shared = Shared::new(&settings);
+        lang::set(shared.language());
+        let threshold = shared.threshold.load(Ordering::Relaxed);
         Ok(Self {
             window: create_window()?,
             // SAFETY: strängen är statisk.
@@ -271,7 +299,7 @@ impl Tray {
             new_version: RefCell::new(update::known(&settings)),
             update_note: Cell::default(),
             settings,
-            threshold: Arc::new(AtomicU8::new(threshold)),
+            shared: Arc::new(shared),
             menu_open: Cell::default(),
         })
     }
@@ -326,7 +354,7 @@ impl Tray {
 
         for (device, message) in update.notes {
             self.update_note.set(false);
-            if !self.notify(text::NOTIFY_TITLE, &message) {
+            if !self.notify(text::low_battery_title(), &message) {
                 log.error("notify_failed", &[("device", device.into())]);
             }
         }
@@ -342,7 +370,7 @@ impl Tray {
     /// Visar den nya versionen i menyn, och en notis första gången.
     fn show_new_version(&self, version: String) {
         let notified = self.settings.notified_version().as_deref() == Some(&*version);
-        if !notified && self.notify(text::UPDATE_TITLE, &text::update_notification(&version)) {
+        if !notified && self.notify(text::update_title(), &text::update_available(&version)) {
             self.update_note.set(true);
             if let Err(error) = self.settings.set_notified_version(&version) {
                 logger::get().error("settings_save_failed", &[("error", error.to_string().into())]);
@@ -358,23 +386,24 @@ impl Tray {
             menu.add(line, 0, false)?;
         }
         if matches!(self.status.get(), Status::Off | Status::NoAdapter) {
-            menu.add(text::MENU_SETTINGS, ID_BLUETOOTH_SETTINGS, true)?;
+            menu.add(text::menu_bluetooth_settings(), ID_BLUETOOTH_SETTINGS, true)?;
         }
         menu.add_separator()?;
         let update_check = self.settings.update_check();
         if update_check && let Some(version) = &*self.new_version.borrow() {
             menu.add(&text::menu_new_version(version), ID_NEW_VERSION, true)?;
         }
-        let current = self.threshold.load(Ordering::Relaxed);
+        let current = self.shared.threshold.load(Ordering::Relaxed);
         let thresholds = Menu::new()?;
         for percent in THRESHOLDS {
             let id = ID_THRESHOLD + usize::from(percent);
             thresholds.add_choice(&text::threshold(percent), id, MFT_RADIOCHECK, percent == current)?;
         }
-        menu.add_submenu(text::MENU_THRESHOLD, thresholds)?;
-        menu.add_choice(text::MENU_UPDATE_CHECK, ID_UPDATE_CHECK, MFT_STRING, update_check)?;
-        menu.add(text::MENU_REFRESH, ID_REFRESH, true)?;
-        menu.add(text::MENU_QUIT, ID_QUIT, true)?;
+        menu.add_submenu(text::menu_threshold(), thresholds)?;
+        menu.add_choice(text::menu_update_check(), ID_UPDATE_CHECK, MFT_STRING, update_check)?;
+        menu.add(text::menu_language(), ID_LANGUAGE, true)?;
+        menu.add(text::menu_refresh(), ID_REFRESH, true)?;
+        menu.add(text::menu_quit(), ID_QUIT, true)?;
         Ok(menu)
     }
 
@@ -418,6 +447,16 @@ impl Tray {
             }
             ID_BLUETOOTH_SETTINGS => open("ms-settings:bluetooth"),
             ID_NEW_VERSION => open_download(),
+            ID_LANGUAGE => {
+                let language = lang::get().other();
+                log.info("language_changed", &[("language", language.code().into())]);
+                if let Err(error) = self.settings.set_language(language) {
+                    log.error("settings_save_failed", &[("error", error.to_string().into())]);
+                }
+                lang::set(language);
+                self.shared.english.store(language == Lang::English, Ordering::Relaxed);
+                let _ = self.waker.0.send(Wake::Language);
+            }
             ID_UPDATE_CHECK => {
                 let on = !self.settings.update_check();
                 log.info("update_check_changed", &[("on", on.into())]);
@@ -440,7 +479,7 @@ impl Tray {
         if let Err(error) = self.settings.set_threshold(percent) {
             log.error("settings_save_failed", &[("error", error.to_string().into())]);
         }
-        self.threshold.store(percent, Ordering::Relaxed);
+        self.shared.threshold.store(percent, Ordering::Relaxed);
         let _ = self.waker.0.send(Wake::Settings);
     }
 }
@@ -695,16 +734,21 @@ mod tests {
         };
         tray.apply(summarize(&off, &mut LowBattery::default(), 20));
         let expected = |chosen: &str| {
-            let mut rows = vec!["Bluetooth är avstängt", text::MENU_SETTINGS, "", "Varna vid"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
+            let mut rows = vec![
+                "Bluetooth är avstängt",
+                text::menu_bluetooth_settings(),
+                "",
+                "Varna vid",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
             for choice in ["Av", "10 %", "15 %", "20 %", "30 %"] {
                 let mark = if choice == chosen { " (vald)" } else { "" };
                 rows.push(format!("  {choice}{mark}"));
             }
             let update_check = "Sök efter uppdateringar (vald)";
-            rows.extend([update_check, "Uppdatera nu", "Avsluta"].map(str::to_owned));
+            rows.extend([update_check, "English", "Uppdatera nu", "Avsluta"].map(str::to_owned));
             rows
         };
         assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("20 %"));
@@ -722,8 +766,30 @@ mod tests {
         assert!(menu().contains(&"Ny version 99.0.0 – hämta".to_owned()));
         tray.command(ID_UPDATE_CHECK);
         assert!(!settings.update_check());
-        assert!(menu().contains(&text::MENU_UPDATE_CHECK.to_owned()));
+        assert!(menu().contains(&text::menu_update_check().to_owned()));
         assert!(!menu().iter().any(|row| row.starts_with("Ny version")));
+
+        tray.command(ID_LANGUAGE);
+        assert_eq!(settings.language(), Lang::English);
+        assert_eq!(wakes.try_recv(), Ok(Wake::Language));
+        tray.apply(summarize(&off, &mut LowBattery::default(), 20));
+        let english = [
+            "Bluetooth is off",
+            "Open Bluetooth settings",
+            "",
+            "Notify at",
+            "  Off",
+            "  10%",
+            "  15%",
+            "  20%",
+            "  30% (vald)",
+            "Check for updates",
+            "Svenska",
+            "Refresh now",
+            "Quit",
+        ];
+        assert_eq!(menu(), english);
+        assert_eq!(Shared::new(&settings).language(), Lang::English, "minns valet");
         settings.remove().unwrap();
         // SAFETY: fönstret skapades på den här tråden.
         unsafe { DestroyWindow(tray.window) }.unwrap();
@@ -733,7 +799,10 @@ mod tests {
     fn failed_read_keeps_levels_and_settings_do_not_read_again() {
         let (sender, wakes) = mpsc::channel();
         let waker = Waker(sender);
-        let threshold = AtomicU8::new(20);
+        let shared = Shared {
+            threshold: AtomicU8::new(20),
+            english: AtomicBool::new(false),
+        };
         let mut reads = Vec::new();
         let mut updates = Vec::new();
         let source = |_: &Waker, force| {
@@ -747,22 +816,31 @@ mod tests {
             }
         };
         let stop = std::panic::AssertUnwindSafe(|| {
-            poll(source, &wakes, &waker, &threshold, |update| {
+            poll(source, &wakes, &waker, &shared, |update| {
                 updates.push((update.tooltip, update.notes.len()));
                 match updates.len() {
                     1 => waker.radio_changed(),
                     2 => {
-                        threshold.store(30, Ordering::Relaxed);
+                        shared.threshold.store(30, Ordering::Relaxed);
                         waker.0.send(Wake::Settings).unwrap();
+                    }
+                    3 => {
+                        shared.english.store(true, Ordering::Relaxed);
+                        waker.0.send(Wake::Language).unwrap();
                     }
                     _ => std::panic::resume_unwind(Box::new(())),
                 }
             });
         });
         assert!(std::panic::catch_unwind(stop).is_err());
-        assert_eq!(reads, [false, true]);
+        assert_eq!(
+            reads,
+            [false, true, false],
+            "språkbytet läser om utan att tvinga en skanning"
+        );
         let failed = "Enheterna kunde inte läsas\nMus: 25 %";
-        let expected = [("Mus: 25 %", 0), (failed, 0), (failed, 1)];
+        let english = "Could not read the devices\nMus: 25%";
+        let expected = [("Mus: 25 %", 0), (failed, 0), (failed, 1), (english, 0)];
         assert_eq!(updates, expected.map(|(tooltip, notes)| (tooltip.to_owned(), notes)));
     }
 

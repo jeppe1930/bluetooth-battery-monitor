@@ -6,9 +6,11 @@ A small Windows app that shows the battery level of your Bluetooth devices in th
 - You get a notification when a device runs low.
 - AirPods show left, right and case separately, and whether they are charging.
 
-The app's interface is in Swedish.
+The interface is in Swedish or English.
 
 ## Install
+
+The installer starts in Swedish. Click **Eng / Sv** in the lower left corner to switch.
 
 Requires 64-bit Windows 10 or 11. No administrator rights are needed.
 
@@ -25,10 +27,11 @@ Click the icon to open the menu:
 
 | Menu item | What it does |
 |---|---|
-| Varna vid | Sets the level for low battery notifications (20 % by default), or turns them off |
-| Sök efter uppdateringar | Turns the daily check for new versions on or off |
-| Uppdatera nu | Reads all levels again |
-| Avsluta | Quits the app |
+| Notify at (*Varna vid*) | Sets the level for low battery notifications (20% by default), or turns them off |
+| Check for updates (*Sök efter uppdateringar*) | Turns the daily check for new versions on or off |
+| English / Svenska | Switches language. The choice is remembered |
+| Refresh now (*Uppdatera nu*) | Reads all levels again |
+| Quit (*Avsluta*) | Quits the app |
 
 ## Update
 
@@ -36,13 +39,14 @@ The app tells you when a new version is available. Download it and run `install.
 
 ## Uninstall
 
-Go to Windows **Settings** > **Apps**, find Bluetooth Battery Monitor and choose **Uninstall**.
+Go to Windows **Settings** > **Apps**, find Bluetooth Battery Monitor and choose **Uninstall**. This removes the app
+folder, settings, logs, autostart and shortcut.
 
 ## Troubleshooting
 
-- **A device shows "okänt" (unknown):** it does not report its battery level to Windows.
-- **AirPods show "okänt":** they must be paired with the PC and either in your ears or in the open case. Then choose
-  **Uppdatera nu**.
+- **A device shows "unknown" (*okänt*):** it does not report its battery level to Windows.
+- **AirPods show "unknown" (*okänt*):** they must be paired with the PC and either in your ears or in the open case. Then choose
+  **Refresh now** (*Uppdatera nu*).
 - **AirPods show the wrong level:** someone else's AirPods of the same model may be closer to the PC than yours.
 - **Something else:** [open an issue](https://github.com/jeppe1930/bluetooth-battery-monitor/issues) and describe what
   happened. The log is in `logs\app.log` in the installation folder. It contains device names, so check it before

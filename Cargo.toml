@@ -1,6 +1,6 @@
 [package]
 name = "bluetooth-battery-monitor"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Bluetooth Battery Monitor"
 publish = false

@@ -1,16 +1,33 @@
 //! Installerns kommandorad.
 
-pub const HELP: &str = "\
+use super::lang::{pick, tr};
+
+pub fn help() -> &'static str {
+    pick(
+        "\
 Installera eller avinstallera Bluetooth Battery Monitor
 
   --uninstall      avinstallera
   --silent         kör utan GUI med standardval
   --dir MAPP       installationsmapp
   --no-autostart   starta inte appen vid inloggning
-  --no-shortcuts   skapa inga genvägar i Startmenyn
+  --no-shortcuts   skapa ingen genväg i Startmenyn
   --no-start       starta inte appen efter installation
   -h, --help       visa den här hjälpen
-";
+",
+        "\
+Install or uninstall Bluetooth Battery Monitor
+
+  --uninstall      uninstall
+  --silent         run without the wizard, with default choices
+  --dir FOLDER     installation folder
+  --no-autostart   do not start the app when signing in
+  --no-shortcuts   do not create a Start menu shortcut
+  --no-start       do not start the app after installation
+  -h, --help       show this help
+",
+    )
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -37,11 +54,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "-h" | "--help" => out.help = true,
             "--dir" => match args.next() {
                 Some(dir) if !dir.starts_with("--") => out.dir = Some(dir),
-                _ => return Err("--dir kräver en mapp".into()),
+                _ => return Err(pick("--dir kräver en mapp", "--dir requires a folder").into()),
             },
             other => match other.strip_prefix("--dir=") {
                 Some(dir) => out.dir = Some(dir.into()),
-                None => return Err(format!("okänt argument: {other}")),
+                None => return Err(tr!("okänt argument: {other}", "unknown argument: {other}")),
             },
         }
     }

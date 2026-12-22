@@ -13,14 +13,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BSTR, HSTRING, PCWSTR, w};
 
 use super::canvas::{Font, Fonts, Rect};
-use super::layout::{Action, CHECKBOXES, Label};
+use super::layout::{Action, Label};
 use crate::win::Result;
 
 pub const ID_FIELD: usize = 100;
 pub const ID_CHECK: usize = 101;
 /// Plus knappens plats i `Action::ALL`.
 pub const ID_BUTTON: usize = 200;
-const COUNT: usize = 11;
+const COUNT: usize = 12;
 
 /// Var och hur en kontroll visas.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub struct Handles {
     pub field_label: HWND,
     pub field: HWND,
     pub checks: [HWND; 3],
-    pub buttons: [HWND; 5],
+    pub buttons: [HWND; 6],
 }
 
 impl Handles {
@@ -80,11 +80,11 @@ impl Handles {
         let field = create(w!("EDIT"), dir, stop | WINDOW_STYLE(ES_AUTOHSCROLL as u32), ID_FIELD)?;
         let browse = button(Action::Browse)?;
         let mut checks = [HWND::default(); 3];
-        for (i, text) in CHECKBOXES.into_iter().enumerate() {
+        for (i, check) in checks.iter_mut().enumerate() {
             let style = stop | WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
-            checks[i] = create(w!("BUTTON"), text, style, ID_CHECK + i)?;
+            *check = create(w!("BUTTON"), "", style, ID_CHECK + i)?;
             // SAFETY: kontrollen är vår.
-            unsafe { SendMessageW(checks[i], BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None) };
+            unsafe { SendMessageW(*check, BM_SETCHECK, Some(WPARAM(BST_CHECKED.0 as usize)), None) };
         }
         // SAFETY: kontrollen är vår. 3 = vänster och höger marginal, som sätts till 0.
         unsafe { SendMessageW(field, EM_SETMARGINS, Some(WPARAM(3)), Some(LPARAM(0))) };
@@ -99,6 +99,7 @@ impl Handles {
                 button(Action::Back)?,
                 button(Action::Primary)?,
                 button(Action::Cancel)?,
+                button(Action::Language)?,
             ],
         })
     }

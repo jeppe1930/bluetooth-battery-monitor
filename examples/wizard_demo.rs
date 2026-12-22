@@ -48,8 +48,8 @@ fn main() {
         fn is_app_dir(&self, _: &Path) -> bool {
             false
         }
-        fn log_dir(&self) -> PathBuf {
-            "C:\\Dist\\logs".into()
+        fn log_file(&self) -> PathBuf {
+            "C:\\Temp\\BluetoothBatteryMonitor.log".into()
         }
         fn install(&self, _: &Options, step: &dyn Fn(&str)) -> Result<()> {
             self.work(step)

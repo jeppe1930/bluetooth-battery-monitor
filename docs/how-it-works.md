@@ -10,7 +10,7 @@ PowerShell if that fails.
 
 **AirPods:** Windows does not expose their battery level, so the app listens for Apple's Bluetooth LE advertisements.
 
-- A scan takes 4 seconds and runs at most every 150 seconds. "Uppdatera nu" and turning Bluetooth on force a new one.
+- A scan takes 4 seconds and runs at most every 150 seconds. "Refresh now" and turning Bluetooth on force a new one.
 - If nothing is heard, the last known levels are shown for up to 15 minutes.
 - Only advertisements from the same model as the paired AirPods, with a signal of at least -75 dBm, are used. The
   strongest one wins. Advertisement addresses are random, so two pairs of the same model cannot be told apart.
@@ -30,10 +30,20 @@ that opens the download page. Nothing is downloaded or installed automatically.
 
 ## Installation
 
-- Everything is installed per user. The default folder is `%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`.
+The app is installed per user. The program files and logs are in one folder, by default
+`%LOCALAPPDATA%\Programs\BluetoothBatteryMonitor`. Windows requires a few things to be elsewhere:
+
+| What | Where |
+|---|---|
+| Settings | `HKCU\Software\BluetoothBatteryMonitor` |
+| Autostart | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `BluetoothBatteryMonitor` |
+| Entry in Installed apps | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\BluetoothBatteryMonitor` |
+| Shortcut | `Bluetooth Battery Monitor.lnk` in the Start menu |
+
+- Uninstalling removes all of this, and what Windows itself has stored about the icon and autostart.
 - A failed new installation is rolled back. A failed update keeps the previous program files.
-- Settings are stored in `HKEY_CURRENT_USER\Software\BluetoothBatteryMonitor`.
-- Uninstalling removes the program, autostart, shortcuts, settings and logs.
+- The installer leaves nothing where it is run. If something goes wrong, its log is saved as
+  `%TEMP%\BluetoothBatteryMonitor.log`.
 
 ## Logs
 

@@ -3,9 +3,11 @@
 use windows_registry::CURRENT_USER;
 
 use super::Result;
+use crate::logic::lang::Lang;
 use crate::logic::low_battery::DEFAULT_THRESHOLD;
 
 const THRESHOLD: &str = "LowBatteryThreshold";
+const LANGUAGE: &str = "Language";
 const UPDATE_CHECK: &str = "CheckForUpdates";
 const LAST_UPDATE_CHECK: &str = "LastUpdateCheck";
 const LATEST_VERSION: &str = "LatestVersion";
@@ -40,6 +42,15 @@ impl Settings {
 
     pub fn set_threshold(&self, value: u8) -> Result<()> {
         Ok(CURRENT_USER.create(&self.key)?.set_u32(THRESHOLD, value.into())?)
+    }
+
+    pub fn language(&self) -> Lang {
+        let key = CURRENT_USER.open(&self.key);
+        Lang::from_code(&key.and_then(|key| key.get_string(LANGUAGE)).unwrap_or_default())
+    }
+
+    pub fn set_language(&self, lang: Lang) -> Result<()> {
+        Ok(CURRENT_USER.create(&self.key)?.set_string(LANGUAGE, lang.code())?)
     }
 
     /// Om appen får leta efter nya versioner. På från början.
@@ -103,6 +114,9 @@ mod tests {
             .set_u32(THRESHOLD, 300)
             .unwrap();
         assert_eq!(settings.threshold(), 20);
+        assert_eq!(settings.language(), Lang::Swedish);
+        settings.set_language(Lang::English).unwrap();
+        assert_eq!(settings.language(), Lang::English);
         settings.remove().unwrap();
         assert!(CURRENT_USER.open(&settings.key).is_err());
         settings.remove().unwrap();
