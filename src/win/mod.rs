@@ -2,6 +2,7 @@
 
 pub mod autostart;
 pub mod ble;
+pub mod dark;
 pub mod devices;
 pub mod files;
 pub mod instance;

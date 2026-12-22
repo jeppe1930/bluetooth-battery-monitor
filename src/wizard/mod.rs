@@ -6,7 +6,6 @@ mod controls;
 mod layout;
 #[cfg(test)]
 mod tests;
-mod theme;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -15,8 +14,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, EndPaint, GetStockObject, HBRUSH, HDC, InvalidateRect, PAINTSTRUCT, SetBkColor,
-    SetTextColor, WHITE_BRUSH,
+    BeginPaint, CreateSolidBrush, EndPaint, HBRUSH, HDC, InvalidateRect, PAINTSTRUCT, SetBkColor, SetTextColor,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,10 +35,10 @@ use crate::logic::icon::Image;
 use crate::logic::lang::{self, Lang, pick};
 use crate::logic::logo;
 use crate::logic::record::Log;
-use crate::win::{Result, files, logger, register_class};
+use crate::win::{Result, dark, files, logger, register_class};
 use canvas::{Canvas, Font, Fonts, Rect, colorref};
 use controls::{Handles, ID_FIELD, Placed};
-use layout::{Action, Controls, Item, Palette, View};
+use layout::{Action, Controls, Item, PALETTE, View};
 
 /// Övre uppskattning av antalet steg, för förloppsindikatorn.
 const INSTALL_STEPS: usize = 6;
@@ -104,9 +102,7 @@ struct Wizard {
     handles: Handles,
     backend: Arc<dyn Backend>,
     scale: f64,
-    palette: &'static Palette,
-    dark: bool,
-    /// Bakom textfältet och kryssrutorna i mörkt läge.
+    /// Bakom textfältet och kryssrutorna.
     page_brush: HBRUSH,
     fonts: Fonts,
     logo: Image,
@@ -140,19 +136,17 @@ thread_local! {
 pub fn run(mode: Mode, backend: impl Backend) -> Result<i32> {
     // SAFETY: anropet saknar förkrav.
     let scale = f64::from(unsafe { GetDpiForSystem() }) / 96.0;
-    run_with(mode, backend, scale, theme::is_dark())
+    run_with(mode, backend, scale)
 }
 
-/// Som `run`, men med vald skala (1.0 = 96 DPI) och valt läge.
-pub fn run_with(mode: Mode, backend: impl Backend, scale: f64, dark: bool) -> Result<i32> {
+/// Som `run`, men med vald skala (1.0 = 96 DPI).
+pub fn run_with(mode: Mode, backend: impl Backend, scale: f64) -> Result<i32> {
+    dark::use_for_app();
     let window = create_window(scale)?;
+    dark::title_bar(window);
     let existing = backend.installed_dir();
     let dir = existing.clone().unwrap_or_else(|| backend.default_dir());
     let (autostart, shortcuts) = backend.choices();
-    let palette = if dark { &layout::DARK } else { &layout::LIGHT };
-    if dark {
-        theme::use_dark_title_bar(window);
-    }
     let fonts = Fonts::new(scale);
     let wizard: &'static Wizard = Box::leak(Box::new(Wizard {
         window,
@@ -160,10 +154,8 @@ pub fn run_with(mode: Mode, backend: impl Backend, scale: f64, dark: bool) -> Re
         validation: RefCell::new(backend.validate(&dir)),
         backend: Arc::new(backend),
         scale,
-        palette,
-        dark,
         // SAFETY: anropet saknar förkrav. Penseln lever lika länge som processen.
-        page_brush: unsafe { CreateSolidBrush(colorref(palette.page)) },
+        page_brush: unsafe { CreateSolidBrush(colorref(PALETTE.page)) },
         fonts,
         logo: logo::draw((44.0 * scale).round_ties_even() as usize),
         mode: Cell::new(mode),
@@ -272,7 +264,6 @@ impl Wizard {
             );
             let log_file = self.backend.log_file();
             let view = View {
-                palette: self.palette,
                 mode: self.mode.get(),
                 page: self.page.get(),
                 existing: self.existing.as_deref(),
@@ -472,8 +463,8 @@ impl Wizard {
     }
 
     fn message(&self, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
-        // SAFETY: strängarna lever under anropet.
-        unsafe { MessageBoxW(Some(self.window), &HSTRING::from(text), &HSTRING::from(APP_NAME), style) }
+        let (page, foreground) = (colorref(PALETTE.page), colorref(PALETTE.text));
+        dark::message_box(self.window, APP_NAME, text, style, page, foreground)
     }
 
     fn close(&self) {
@@ -600,18 +591,14 @@ impl Wizard {
             let target = BeginPaint(self.window, &mut paint);
             let (width, height) = (self.s(layout::SIZE.0), self.s(layout::SIZE.1));
             let canvas = Canvas::new(target, width, height);
-            canvas.fill(Rect::new(0, 0, width, height), self.palette.page);
+            canvas.fill(Rect::new(0, 0, width, height), PALETTE.page);
             for item in &*self.items.borrow() {
                 self.draw(&canvas, item);
             }
             if let Some(controls) = self.controls.get() {
                 let focused = GetFocus() == self.handles.field;
-                let border = if focused {
-                    self.palette.link
-                } else {
-                    self.palette.border
-                };
-                canvas.framed(controls.field, self.palette.page, border);
+                let border = if focused { PALETTE.link } else { PALETTE.border };
+                canvas.framed(controls.field, PALETTE.page, border);
             }
             canvas.present(target);
             let _ = EndPaint(self.window, &paint);
@@ -625,7 +612,7 @@ impl Wizard {
             Item::Text(rect, font, text, color) => canvas.text(&self.fonts, *font, *rect, text, *color),
             Item::Logo(x, y) => canvas.image(*x, *y, &self.logo, layout::SIDEBAR),
             Item::Progress(rect) => {
-                canvas.pill(*rect, self.palette.track);
+                canvas.pill(*rect, PALETTE.track);
                 let shown = self.bar_shown.get();
                 if shown > 0.0 {
                     let w = (f64::from(rect.w) * shown) as i32;
@@ -634,7 +621,7 @@ impl Wizard {
                             w: w.max(rect.h),
                             ..*rect
                         },
-                        self.palette.accent,
+                        PALETTE.accent,
                     );
                 }
             }
@@ -650,10 +637,10 @@ impl Wizard {
             return;
         }
         let canvas = Canvas::new(draw.hDC, area.w, area.h);
-        canvas.fill(area, self.palette.page);
+        canvas.fill(area, PALETTE.page);
         let control = draw.hwndItem;
         let focused = self.shows_focus(control);
-        let p = self.palette;
+        let p = &PALETTE;
         for item in &*self.items.borrow() {
             match item {
                 Item::Label(label, _, font, text, color) if self.handles.label(*label) == control => {
@@ -706,14 +693,14 @@ impl Wizard {
         canvas.present(draw.hDC);
     }
 
-    /// Windows egna kryssrutor har svart text även i mörkt läge, så där ritas de här.
+    /// Windows egna kryssrutor har svart text även i mörkt läge, så de ritas här.
     fn draw_check(&self, draw: &NMCUSTOMDRAW) {
         let Some(index) = self.handles.checks.iter().position(|&c| c == draw.hdr.hwndFrom) else {
             return;
         };
         let area = Rect::new(0, 0, draw.rc.right, draw.rc.bottom);
         let canvas = Canvas::new(draw.hdc, area.w, area.h);
-        let p = self.palette;
+        let p = &PALETTE;
         canvas.fill(area, p.page);
         let side = self.s(13.0);
         let check = Rect::new(0, (area.h - side) / 2, side, side);
@@ -862,7 +849,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 wizard.draw_control(unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) });
                 return LRESULT(1);
             }
-            WM_NOTIFY if wizard.dark => {
+            WM_NOTIFY => {
                 // SAFETY: strukturen börjar alltid med NMHDR, och vid NM_CUSTOMDRAW från en knapp är den NMCUSTOMDRAW.
                 unsafe {
                     let draw = lparam.0 as *const NMCUSTOMDRAW;
@@ -873,18 +860,14 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                 }
                 return LRESULT(CDRF_SKIPDEFAULT as isize);
             }
-            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT if wizard.dark => {
+            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
                 let dc = HDC(wparam.0 as *mut _);
                 // SAFETY: enhetskontexten kommer från Windows.
                 unsafe {
-                    SetTextColor(dc, colorref(wizard.palette.text));
-                    SetBkColor(dc, colorref(wizard.palette.page));
+                    SetTextColor(dc, colorref(PALETTE.text));
+                    SetBkColor(dc, colorref(PALETTE.page));
                 }
                 return LRESULT(wizard.page_brush.0 as isize);
-            }
-            WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT => {
-                // SAFETY: standardpenseln behöver inte frigöras.
-                return LRESULT(unsafe { GetStockObject(WHITE_BRUSH) }.0 as isize);
             }
             // SAFETY: körs på fönstertråden.
             WM_DESTROY => unsafe { PostQuitMessage(0) },
@@ -917,7 +900,7 @@ fn create_window(scale: f64) -> Result<HWND> {
             hIcon: icon(SM_CXICON),
             hIconSm: icon(SM_CXSMICON),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: HBRUSH(GetStockObject(WHITE_BRUSH).0),
+            hbrBackground: CreateSolidBrush(colorref(PALETTE.page)),
             lpszClassName: w!("BluetoothBatteryMonitorInstaller"),
             ..Default::default()
         };

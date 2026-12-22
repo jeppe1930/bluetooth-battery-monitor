@@ -24,7 +24,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::autostart::Autostart;
 use super::settings::Settings;
-use super::{Result, ble, logger, register_class, update};
+use super::{Result, ble, dark, logger, register_class, update};
 use crate::logic::lang::{self, Lang};
 use crate::logic::low_battery::{self, LowBattery, THRESHOLDS};
 use crate::logic::record::Log;
@@ -150,6 +150,7 @@ pub fn run(
     mut updates: UpdateCheck,
     source: impl FnMut(&Waker, bool) -> Result<Reading> + Send + 'static,
 ) -> Result<()> {
+    dark::use_for_app();
     let log = logger::get();
     log.info(
         "app_start",

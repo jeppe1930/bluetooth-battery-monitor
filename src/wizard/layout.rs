@@ -34,24 +34,7 @@ pub struct Palette {
     pub track: Color,
 }
 
-pub static LIGHT: Palette = Palette {
-    page: WHITE,
-    text: 0x111827,
-    muted: 0x6B7280,
-    border: 0xD1D5DB,
-    footer: 0xF3F4F6,
-    accent: 0x2563EB,
-    accent_hover: 0x1D4ED8,
-    disabled: 0x93B4F5,
-    disabled_text: WHITE,
-    link: 0x2563EB,
-    success: GREEN,
-    danger: RED,
-    note: 0xEFF6FF,
-    track: 0xE5E7EB,
-};
-
-pub static DARK: Palette = Palette {
+pub static PALETTE: Palette = Palette {
     page: 0x1E293B,
     text: 0xF1F5F9,
     muted: 0xA3B1C6,
@@ -172,7 +155,6 @@ pub struct Built {
 
 /// Allt som påverkar hur en sida ser ut.
 pub struct View<'a> {
-    pub palette: &'static Palette,
     pub mode: Mode,
     pub page: Page,
     pub existing: Option<&'a str>,
@@ -189,7 +171,6 @@ pub struct Layout<'a> {
     scale: f64,
     /// (typsnitt, text, största bredd) ger bredd och höjd.
     measure: &'a dyn Fn(Font, &str, i32) -> (i32, i32),
-    palette: &'static Palette,
     items: Vec<Item>,
     spoken: Vec<String>,
     /// Innehållets vänsterkant, bredd och nästa lediga rad.
@@ -202,7 +183,6 @@ pub fn build(view: &View, scale: f64, measure: &dyn Fn(Font, &str, i32) -> (i32,
     let mut l = Layout {
         scale,
         measure,
-        palette: view.palette,
         items: Vec::new(),
         spoken: Vec::new(),
         x: 0,
@@ -268,9 +248,9 @@ impl Layout<'_> {
     }
 
     fn heading(&mut self, title: &str, subtitle: &str) {
-        self.label(0.0, Font::Title, title, self.palette.text);
+        self.label(0.0, Font::Title, title, PALETTE.text);
         self.make_label(Label::Heading);
-        self.label(6.0, Font::Body, subtitle, self.palette.muted);
+        self.label(6.0, Font::Body, subtitle, PALETTE.muted);
         self.y += self.s(18.0);
     }
 
@@ -351,9 +331,8 @@ impl Layout<'_> {
     fn footer(&mut self, view: &View, sidebar: i32) {
         let (width, height) = (self.s(SIZE.0), self.s(SIZE.1));
         let footer = Rect::new(sidebar, height - self.s(64.0), width - sidebar, self.s(64.0));
-        self.items.push(Item::Fill(footer, self.palette.footer));
-        self.items
-            .push(Item::Fill(Rect { h: 1, ..footer }, self.palette.border));
+        self.items.push(Item::Fill(footer, PALETTE.footer));
+        self.items.push(Item::Fill(Rect { h: 1, ..footer }, PALETTE.border));
 
         // Från vänster till höger: text, vad knappen gör, primär, aktiv.
         let ready = view.validation.is_ok();
@@ -419,9 +398,9 @@ impl Layout<'_> {
             ),
         ] {
             let y = self.y + self.s(4.0);
-            let mark = self.label_at(self.x, y, self.width, Font::Bold, "✓", self.palette.success);
+            let mark = self.label_at(self.x, y, self.width, Font::Bold, "✓", PALETTE.success);
             let x = mark.right() + self.s(10.0);
-            let text = self.label_at(x, y, self.width, Font::Body, line, self.palette.text);
+            let text = self.label_at(x, y, self.width, Font::Body, line, PALETTE.text);
             self.y = mark.bottom().max(text.bottom()) + self.s(4.0);
         }
         let Some(existing) = view.existing else { return };
@@ -433,11 +412,9 @@ impl Layout<'_> {
         let (pad_x, pad_y) = (self.s(14.0), self.s(10.0));
         let wrap = self.s(450.0);
         let height = (self.measure)(Font::Small, &text, wrap).1 + 2 * LABEL_PAD + 2 * pad_y;
-        self.items.push(Item::Fill(
-            Rect::new(self.x, top, self.width, height),
-            self.palette.note,
-        ));
-        self.label_at(self.x + pad_x, top + pad_y, wrap, Font::Small, &text, self.palette.text);
+        self.items
+            .push(Item::Fill(Rect::new(self.x, top, self.width, height), PALETTE.note));
+        self.label_at(self.x + pad_x, top + pad_y, wrap, Font::Small, &text, PALETTE.text);
 
         let link = pick("Avinstallera i stället", "Uninstall instead");
         let (w, h) = (self.measure)(Font::Small, link, self.width);
@@ -457,7 +434,7 @@ impl Layout<'_> {
             0.0,
             Font::Bold,
             pick("Installationsmapp", "Installation folder"),
-            self.palette.text,
+            PALETTE.text,
         );
         self.make_label(Label::Field);
         let y = self.y + self.s(6.0);
@@ -471,8 +448,8 @@ impl Layout<'_> {
         self.y = y + field_height;
 
         let (message, color) = match view.validation {
-            Ok(message) => (message, self.palette.muted),
-            Err(message) => (message, self.palette.danger),
+            Ok(message) => (message, PALETTE.muted),
+            Err(message) => (message, PALETTE.danger),
         };
         self.label(6.0, Font::Small, message, color);
         self.y += self.s(16.0);
@@ -497,7 +474,7 @@ impl Layout<'_> {
             0.0,
             Font::Bold,
             pick("Följande tas bort", "The following will be removed"),
-            self.palette.text,
+            PALETTE.text,
         );
         self.y += self.s(6.0);
         for line in [
@@ -508,7 +485,7 @@ impl Layout<'_> {
             ),
             pick("Loggfiler", "Log files"),
         ] {
-            self.label(2.0, Font::Body, &format!("•   {line}"), self.palette.text);
+            self.label(2.0, Font::Body, &format!("•   {line}"), PALETTE.text);
             self.y += self.s(2.0);
         }
     }
@@ -529,11 +506,11 @@ impl Layout<'_> {
         self.items.push(Item::Progress(bar));
         self.y = bar.bottom() + self.s(16.0);
         for step in view.done_steps {
-            self.label(2.0, Font::Body, &format!("✓   {step}"), self.palette.success);
+            self.label(2.0, Font::Body, &format!("✓   {step}"), PALETTE.success);
             self.y += self.s(2.0);
         }
         if let Some(step) = view.current_step {
-            self.label(2.0, Font::Bold, &format!("●   {step}…"), self.palette.text);
+            self.label(2.0, Font::Bold, &format!("●   {step}…"), PALETTE.text);
         }
     }
 
@@ -558,35 +535,35 @@ impl Layout<'_> {
             (None, Mode::Uninstall) => pick("Avinstallationen är klar", "The app has been uninstalled"),
             (None, Mode::Install) => pick("Installationen är klar", "The installation is complete"),
         };
-        self.label(0.0, Font::Title, title, self.palette.text);
+        self.label(0.0, Font::Title, title, PALETTE.text);
         self.make_label(Label::Heading);
         match (view.error, view.mode) {
             (Some(error), _) => {
-                self.label(8.0, Font::Body, error, self.palette.text);
+                self.label(8.0, Font::Body, error, PALETTE.text);
                 self.label(
                     8.0,
                     Font::Body,
                     &tr!("Loggen finns i {}", "The log is in {}", view.log_file),
-                    self.palette.muted,
+                    PALETTE.muted,
                 );
             }
             (None, Mode::Uninstall) => self.label(
                 8.0,
                 Font::Body,
                 &tr!("{APP_NAME} är borttaget.", "{APP_NAME} has been removed."),
-                self.palette.muted,
+                PALETTE.muted,
             ),
             (None, Mode::Install) => {
                 let hint = pick(
                     "Ikonen visas i aktivitetsfältet. Om du inte ser den, klicka på pilen (^) och dra ut den.",
                     "The icon is shown in the taskbar. If you don't see it, click the arrow (^) and drag it out.",
                 );
-                self.label(8.0, Font::Body, hint, self.palette.muted);
+                self.label(8.0, Font::Body, hint, PALETTE.muted);
                 self.label(
                     8.0,
                     Font::Body,
                     &tr!("Installerad i {}", "Installed in {}", view.dir),
-                    self.palette.muted,
+                    PALETTE.muted,
                 );
             }
         }

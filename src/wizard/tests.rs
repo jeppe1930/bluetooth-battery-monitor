@@ -116,13 +116,13 @@ fn text(control: HWND) -> String {
 }
 
 impl Ui {
-    fn open(mode: Mode, demo: Demo, dark: bool) -> Self {
+    fn open(mode: Mode, demo: Demo) -> Self {
         let turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
         let (sender, receiver) = mpsc::channel();
         let thread = thread::spawn(move || {
             // SAFETY: anropet saknar förkrav.
             sender.send(unsafe { GetCurrentThreadId() }).unwrap();
-            run_with(mode, demo, 1.0, dark).unwrap()
+            run_with(mode, demo, 1.0).unwrap()
         });
         let id = receiver.recv().unwrap();
         let window = wait_for("fönstret", || find_window(id, "BluetoothBatteryMonitorInstaller"));
@@ -208,7 +208,7 @@ impl Ui {
 #[test]
 fn install_with_the_keyboard() {
     let demo = Demo::default();
-    let ui = Ui::open(Mode::Install, demo.clone(), false);
+    let ui = Ui::open(Mode::Install, demo.clone());
     ui.wait_page("Välkommen");
     ui.wait_focus(ui.button(Action::Primary));
     ui.press(VK_RETURN);
@@ -253,7 +253,7 @@ fn install_with_the_keyboard() {
 #[test]
 fn enter_on_cancel_asks_instead_of_installing() {
     let demo = Demo::default();
-    let ui = Ui::open(Mode::Install, demo.clone(), true);
+    let ui = Ui::open(Mode::Install, demo.clone());
     ui.wait_page("Välkommen");
     ui.press(VK_TAB);
     ui.wait_focus(ui.button(Action::Cancel));
@@ -270,7 +270,7 @@ fn enter_on_cancel_asks_instead_of_installing() {
 #[test]
 fn invalid_folder_blocks_installation() {
     let demo = Demo::default();
-    let ui = Ui::open(Mode::Install, demo.clone(), true);
+    let ui = Ui::open(Mode::Install, demo.clone());
     ui.press(VK_RETURN);
     ui.wait_page("Alternativ");
     let set = |value: &str| {
@@ -309,7 +309,7 @@ fn failed_uninstall_shows_the_error() {
         fail: true,
         ..Demo::default()
     };
-    let ui = Ui::open(Mode::Uninstall, demo, false);
+    let ui = Ui::open(Mode::Uninstall, demo);
     ui.wait_page("Avinstallera");
     assert!(ui.page().contains(DIR));
     ui.press(VK_RETURN);
@@ -325,7 +325,7 @@ fn update_can_switch_to_uninstall() {
         existing: true,
         ..Demo::default()
     };
-    let ui = Ui::open(Mode::Install, demo, true);
+    let ui = Ui::open(Mode::Install, demo);
     ui.wait_page("Välkommen");
     // Huvudknappen har fokus; därefter Avbryt och sedan runt till länken.
     ui.press(VK_TAB);
@@ -350,7 +350,7 @@ fn update_keeps_earlier_choices() {
         without_extras: true,
         ..Demo::default()
     };
-    let ui = Ui::open(Mode::Install, demo.clone(), false);
+    let ui = Ui::open(Mode::Install, demo.clone());
     ui.press(VK_RETURN);
     ui.wait_page("Alternativ");
     ui.press(VK_RETURN);
@@ -367,7 +367,7 @@ fn update_keeps_earlier_choices() {
 #[test]
 fn language_changes_everything_and_reaches_the_installation() {
     let demo = Demo::default();
-    let ui = Ui::open(Mode::Install, demo.clone(), true);
+    let ui = Ui::open(Mode::Install, demo.clone());
     ui.press(VK_RETURN);
     ui.wait_page("Alternativ");
     let press_language = || {
@@ -401,7 +401,7 @@ fn language_changes_everything_and_reaches_the_installation() {
 /// Namnen som skärmläsare får genom UI Automation.
 #[test]
 fn screen_reader_names() {
-    let ui = Ui::open(Mode::Install, Demo::default(), true);
+    let ui = Ui::open(Mode::Install, Demo::default());
     ui.press(VK_RETURN);
     ui.wait_page("Alternativ");
     // SAFETY: COM initieras på testtråden innan objektet skapas.
@@ -458,7 +458,6 @@ fn every_page_fits() {
             (Page::Done, Mode::Uninstall, None),
         ] {
             let view = View {
-                palette: &layout::LIGHT,
                 mode,
                 page,
                 existing: Some(&long_dir),
