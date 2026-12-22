@@ -1,17 +1,39 @@
 //! Texter i tray-ikonen, menyn och notiserna.
 
-use super::Device;
+use super::{Device, Reading, Status};
 
 pub const NOTIFY_TITLE: &str = "Lågt batteri";
 pub const NO_DEVICES: &str = "Inga enheter hittades";
 pub const MENU_REFRESH: &str = "Uppdatera nu";
 pub const MENU_QUIT: &str = "Avsluta";
+pub const MENU_THRESHOLD: &str = "Varna vid";
+pub const MENU_SETTINGS: &str = "Öppna Bluetooth-inställningar";
 
-pub fn tooltip(devices: &[Device]) -> String {
-    let lines: Vec<String> = devices
-        .iter()
-        .filter_map(|d| d.battery.map(|b| format!("{}: {b} %", d.name)))
-        .collect();
+/// Förklaringen som visas när allt inte fungerar.
+pub fn status(status: Status) -> Option<&'static str> {
+    match status {
+        Status::Ready => None,
+        Status::Off => Some("Bluetooth är avstängt"),
+        Status::NoAdapter => Some("Ingen Bluetooth-adapter hittades"),
+        Status::ReadFailed => Some("Enheterna kunde inte läsas"),
+    }
+}
+
+pub fn threshold(percent: u8) -> String {
+    match percent {
+        0 => "Av".into(),
+        _ => format!("{percent} %"),
+    }
+}
+
+/// Utrymmet är 127 tecken, så laddning visas med en symbol och en förklaring står först.
+pub fn tooltip(reading: &Reading) -> String {
+    let line = |d: &Device| {
+        let charging = if d.charging { " ⚡" } else { "" };
+        d.battery.map(|b| format!("{}: {b} %{charging}", d.name))
+    };
+    let mut lines: Vec<String> = status(reading.status).map(str::to_owned).into_iter().collect();
+    lines.extend(reading.devices.iter().filter_map(line));
     if lines.is_empty() {
         "Inga batterinivåer tillgängliga".to_owned()
     } else {
@@ -19,18 +41,18 @@ pub fn tooltip(devices: &[Device]) -> String {
     }
 }
 
-/// Enhetsraderna överst i menyn.
-pub fn menu_lines(devices: &[Device]) -> Vec<String> {
-    if devices.is_empty() {
-        return vec![NO_DEVICES.to_owned()];
+/// Raderna överst i menyn.
+pub fn menu_lines(reading: &Reading) -> Vec<String> {
+    let mut lines: Vec<String> = status(reading.status).map(str::to_owned).into_iter().collect();
+    lines.extend(reading.devices.iter().map(|d| match d.battery {
+        Some(b) if d.charging => format!("{}: {b} %, laddar", d.name),
+        Some(b) => format!("{}: {b} %", d.name),
+        None => format!("{}: okänt", d.name),
+    }));
+    if lines.is_empty() {
+        lines.push(NO_DEVICES.to_owned());
     }
-    devices
-        .iter()
-        .map(|d| match d.battery {
-            Some(b) => format!("{}: {b} %", d.name),
-            None => format!("{}: okänt", d.name),
-        })
-        .collect()
+    lines
 }
 
 pub fn notification(name: &str, battery: u8) -> String {

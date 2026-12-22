@@ -8,7 +8,8 @@ fn main() {
 
     use btbattery::logic::airpods::AirPods;
     use btbattery::logic::record::Log;
-    use btbattery::win::{ble, devices, instance::Instance, logger, tray};
+    use btbattery::logic::{Reading, Status};
+    use btbattery::win::{ble, devices, instance::Instance, logger, settings::Settings, tray};
 
     let log = logger::setup();
     let Some(_instance) = Instance::acquire() else {
@@ -17,19 +18,28 @@ fn main() {
     };
 
     let mut airpods = AirPods::default();
-    let mut thread_ready = false;
-    let source = move |force| {
-        if !thread_ready {
+    let mut bluetooth = None;
+    let source = move |waker: &tray::Waker, force| {
+        let bluetooth = bluetooth.get_or_insert_with(|| {
             ble::init_thread();
-            thread_ready = true;
+            let waker = waker.clone();
+            ble::Monitor::new(move || waker.radio_changed())
+        });
+        let status = bluetooth.status();
+        if status != Status::Ready {
+            return Ok(Reading {
+                status,
+                devices: Vec::new(), // Windows sparar gamla nivåer, men de säger inget nu
+            });
         }
         let devices = devices::read_devices()?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |d| d.as_secs_f64());
-        Ok(airpods.expand(devices, force, now, log, ble::scan_airpods))
+        let devices = airpods.expand(devices, force, now, log, ble::scan_airpods);
+        Ok(Reading { status, devices })
     };
-    if let Err(error) = tray::run(source) {
+    if let Err(error) = tray::run(Settings::app(), source) {
         log.error("tray_failed", &[("error", error.to_string().into())]);
         std::process::exit(1);
     }

@@ -3,8 +3,6 @@
 //! Texten ligger som färdiga masker i assets/level_text.bin (Arial Bold, 40 pixlar, 32 för "100"): för "?" och
 //! 0–100 i tur och ordning x, y, bredd, höjd (en byte var) och sedan en byte täckning per pixel.
 
-use super::low_battery::LOW_THRESHOLD;
-
 pub const SIZE: usize = 64;
 const TOP: usize = 8;
 const BOTTOM: usize = 55;
@@ -18,10 +16,10 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
-fn color(level: Option<u8>) -> [u8; 3] {
+fn color(level: Option<u8>, red_limit: u8) -> [u8; 3] {
     match level {
         None => [120, 120, 120],
-        Some(l) if l <= LOW_THRESHOLD => [220, 50, 47],
+        Some(l) if l <= red_limit => [220, 50, 47],
         Some(l) if l <= 50 => [230, 160, 20],
         Some(_) => [40, 170, 80],
     }
@@ -56,10 +54,10 @@ fn div255(value: u32) -> u8 {
     (((t >> 8) + t) >> 8) as u8
 }
 
-/// Ikonen i originalstorlek, 64x64.
-pub fn draw(level: Option<u8>) -> Image {
+/// Ikonen i originalstorlek, 64x64. Röd till och med `red_limit`.
+pub fn draw(level: Option<u8>, red_limit: u8) -> Image {
     let mut rgba = vec![0; SIZE * SIZE * 4];
-    let [r, g, b] = color(level);
+    let [r, g, b] = color(level, red_limit);
     for y in TOP..=BOTTOM {
         let inset = CORNER.get((y - TOP).min(BOTTOM - y)).copied().unwrap_or(0);
         for x in inset..SIZE - inset {
@@ -77,8 +75,8 @@ pub fn draw(level: Option<u8>) -> Image {
 }
 
 /// Skalar ned till `size` med ett Lanczos-filter. Större än originalet ger originalet.
-pub fn draw_scaled(level: Option<u8>, size: usize) -> Image {
-    let source = draw(level);
+pub fn draw_scaled(level: Option<u8>, red_limit: u8, size: usize) -> Image {
+    let source = draw(level, red_limit);
     if size == 0 || size >= SIZE {
         return source;
     }

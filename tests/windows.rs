@@ -22,9 +22,13 @@ fn native_and_powershell_read_the_same_devices() {
 }
 
 #[test]
-fn ble_scan_runs() {
+fn bluetooth_status_and_scan() {
     ble::init_thread();
-    match ble::scan() {
+    let mut monitor = ble::Monitor::new(|| println!("radion ändrades"));
+    let status = monitor.status();
+    println!("{status:?}");
+    assert_eq!(monitor.status(), status);
+    match ble::scan(&[]) {
         Ok(summary) => println!("{summary:?}"),
         Err(error) => println!("skanning ej möjlig: {error}"),
     }

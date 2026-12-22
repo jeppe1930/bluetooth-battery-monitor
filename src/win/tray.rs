@@ -4,6 +4,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
@@ -15,15 +17,16 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS,
-    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
-use super::{Result, logger};
-use crate::logic::low_battery::LowBattery;
+use super::settings::Settings;
+use super::{Result, logger, register_class};
+use crate::logic::low_battery::{self, LowBattery, THRESHOLDS};
 use crate::logic::record::Log;
-use crate::logic::{Device, icon, lowest, text};
+use crate::logic::{Reading, Status, icon, lowest, text};
 
 /// Installern hittar en körande app via fönsterklassen.
 pub const WINDOW_CLASS: PCWSTR = w!("BluetoothBatteryMonitorTray");
@@ -32,10 +35,34 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_UPDATE: u32 = WM_APP + 2;
 const ID_REFRESH: usize = 1;
 const ID_QUIT: usize = 2;
+const ID_BLUETOOTH_SETTINGS: usize = 3;
+/// Plus gränsen i procent.
+const ID_THRESHOLD: usize = 100;
+
+/// Varför arbetstråden ska göra något innan nästa ordinarie läsning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wake {
+    User,
+    Radio,
+    /// Kräver ingen ny läsning.
+    Settings,
+}
+
+/// Låter läsningen av enheter be om en ny läsning från en annan tråd.
+#[derive(Clone)]
+pub struct Waker(Sender<Wake>);
+
+impl Waker {
+    pub fn radio_changed(&self) {
+        let _ = self.0.send(Wake::Radio);
+    }
+}
 
 /// Allt som fönstertråden behöver efter en läsning.
 struct Update {
     level: Option<u8>,
+    red_limit: u8,
+    status: Status,
     tooltip: String,
     menu: Vec<String>,
     /// (enhet, notistext)
@@ -51,46 +78,42 @@ struct Tray {
     tooltip: RefCell<String>,
     menu: RefCell<Vec<String>>,
     updates: Receiver<Update>,
-    refresh: Sender<()>,
+    waker: Waker,
+    status: Cell<Status>,
+    settings: Settings,
+    threshold: Arc<AtomicU8>,
+    menu_open: Cell<bool>,
 }
 
 thread_local! {
     static TRAY: RefCell<Option<&'static Tray>> = const { RefCell::new(None) };
 }
 
-/// Kör tills användaren väljer "Avsluta". `source` läser enheterna och anropas på en egen tråd;
-/// argumentet är sant när användaren själv bett om en uppdatering.
-pub fn run(source: impl FnMut(bool) -> Result<Vec<Device>> + Send + 'static) -> Result<()> {
+/// Kör tills användaren väljer "Avsluta". `source` läser enheterna och anropas på en egen tråd. Dess andra
+/// argument är sant när användaren bett om en uppdatering eller när Bluetooth slagits av eller på.
+pub fn run(settings: Settings, source: impl FnMut(&Waker, bool) -> Result<Reading> + Send + 'static) -> Result<()> {
     let log = logger::get();
     log.info(
         "app_start",
         &[("refresh_seconds", REFRESH.as_secs().to_owned().cast_signed().into())],
     );
 
-    let window = create_window()?;
     let (update_tx, updates) = mpsc::channel();
-    let (refresh, refresh_rx) = mpsc::channel();
-    // SAFETY: strängen är statisk.
-    let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    let (wake_tx, wakes) = mpsc::channel();
+    let waker = Waker(wake_tx);
     // Lever lika länge som processen, så att fönsterproceduren kan hålla en referens.
-    let tray: &'static Tray = Box::leak(Box::new(Tray {
-        window,
-        taskbar_created,
-        icon: Cell::new(create_icon(None)?),
-        tooltip: RefCell::new("Bluetooth Battery Monitor".into()),
-        menu: RefCell::new(text::menu_lines(&[])),
-        updates,
-        refresh,
-    }));
+    let tray: &'static Tray = Box::leak(Box::new(Tray::new(settings, updates, waker.clone())?));
+    let window = tray.window;
     TRAY.set(Some(tray));
     // SAFETY: fönstret är vårt. Behövs för att få meddelandet även om appen körs med högre behörighet.
-    let _ = unsafe { ChangeWindowMessageFilterEx(window, taskbar_created, MSGFLT_ALLOW, None) };
+    let _ = unsafe { ChangeWindowMessageFilterEx(window, tray.taskbar_created, MSGFLT_ALLOW, None) };
     tray.show();
 
     // HWND får inte flyttas mellan trådar som typ, men PostMessage får anropas från vilken tråd som helst.
     let target = window.0 as usize;
+    let threshold = Arc::clone(&tray.threshold);
     thread::Builder::new().name("poller".into()).spawn(move || {
-        poll(source, &refresh_rx, |update| {
+        poll(source, &wakes, &waker, &threshold, |update| {
             if update_tx.send(update).is_ok() {
                 // SAFETY: ett ogiltigt fönster ger bara ett fel.
                 let _ = unsafe { PostMessageW(Some(HWND(target as *mut c_void)), WM_UPDATE, WPARAM(0), LPARAM(0)) };
@@ -111,30 +134,49 @@ pub fn run(source: impl FnMut(bool) -> Result<Vec<Device>> + Send + 'static) -> 
     Ok(()) // arbetstråden inväntas inte; den kan vara mitt i en skanning
 }
 
-fn poll(mut source: impl FnMut(bool) -> Result<Vec<Device>>, refresh: &Receiver<()>, mut publish: impl FnMut(Update)) {
+fn poll(
+    mut source: impl FnMut(&Waker, bool) -> Result<Reading>,
+    wakes: &Receiver<Wake>,
+    waker: &Waker,
+    threshold: &AtomicU8,
+    mut publish: impl FnMut(Update),
+) {
     let log = logger::get();
     let mut low = LowBattery::default();
-    let mut force = false;
+    let mut latest = Reading::default();
+    let (mut read, mut force) = (true, false);
     loop {
-        match source(force) {
-            Ok(devices) => publish(summarize(&devices, &mut low)),
-            Err(error) => log.error("refresh_failed", &[("error", error.to_string().into())]),
-        }
-        force = match refresh.recv_timeout(REFRESH) {
-            Ok(()) => {
-                while refresh.try_recv().is_ok() {} // flera klick ger en uppdatering
-                true
+        if read {
+            match source(waker, force) {
+                Ok(reading) => {
+                    latest = reading;
+                    log_reading(&latest);
+                }
+                Err(error) => {
+                    log.error("refresh_failed", &[("error", error.to_string().into())]);
+                    latest.status = Status::ReadFailed; // de senaste nivåerna visas fortfarande
+                }
             }
-            Err(RecvTimeoutError::Timeout) => false,
+        }
+        publish(summarize(&latest, &mut low, threshold.load(Ordering::Relaxed)));
+        (read, force) = match wakes.recv_timeout(REFRESH) {
+            Ok(first) => {
+                // Flera klick ger en uppdatering.
+                let wanted = std::iter::once(first)
+                    .chain(wakes.try_iter())
+                    .filter(|&w| w != Wake::Settings);
+                let read = wanted.count() > 0;
+                (read, read)
+            }
+            Err(RecvTimeoutError::Timeout) => (true, false),
             Err(RecvTimeoutError::Disconnected) => return,
         };
     }
 }
 
-fn summarize(devices: &[Device], low: &mut LowBattery) -> Update {
-    let log = logger::get();
-    let level = lowest(devices);
-    log.info(
+fn log_reading(reading: &Reading) {
+    let devices = &reading.devices;
+    logger::get().info(
         "refresh_done",
         &[
             ("devices", devices.len().into()),
@@ -142,14 +184,18 @@ fn summarize(devices: &[Device], low: &mut LowBattery) -> Update {
                 "with_battery",
                 devices.iter().filter(|d| d.battery.is_some()).count().into(),
             ),
-            ("lowest", level.into()),
+            ("lowest", lowest(devices).into()),
+            ("bluetooth", text::status(reading.status).unwrap_or("OK").into()),
         ],
     );
+}
+
+fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
     let notes = low
-        .update(devices)
+        .update(&reading.devices, threshold)
         .into_iter()
         .map(|(device, battery)| {
-            log.warning(
+            logger::get().warning(
                 "low_battery",
                 &[("device", device.name.as_str().into()), ("battery", battery.into())],
             );
@@ -157,14 +203,34 @@ fn summarize(devices: &[Device], low: &mut LowBattery) -> Update {
         })
         .collect();
     Update {
-        level,
-        tooltip: text::tooltip(devices),
-        menu: text::menu_lines(devices),
+        level: lowest(&reading.devices),
+        red_limit: low_battery::red_limit(threshold),
+        status: reading.status,
+        tooltip: text::tooltip(reading),
+        menu: text::menu_lines(reading),
         notes,
     }
 }
 
 impl Tray {
+    fn new(settings: Settings, updates: Receiver<Update>, waker: Waker) -> Result<Self> {
+        let threshold = settings.threshold();
+        Ok(Self {
+            window: create_window()?,
+            // SAFETY: strängen är statisk.
+            taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
+            icon: Cell::new(create_icon(None, low_battery::red_limit(threshold))?),
+            tooltip: RefCell::new("Bluetooth Battery Monitor".into()),
+            menu: RefCell::new(text::menu_lines(&Reading::default())),
+            updates,
+            waker,
+            status: Cell::default(),
+            settings,
+            threshold: Arc::new(AtomicU8::new(threshold)),
+            menu_open: Cell::default(),
+        })
+    }
+
     fn notify_icon(
         &self,
         action: NOTIFY_ICON_MESSAGE,
@@ -198,7 +264,7 @@ impl Tray {
 
     fn apply(&self, update: Update) {
         let log = logger::get();
-        match create_icon(update.level) {
+        match create_icon(update.level, update.red_limit) {
             Ok(icon) => {
                 let old = self.icon.replace(icon);
                 self.notify_icon(NIM_MODIFY, NIF_ICON, |data| data.hIcon = icon);
@@ -211,6 +277,7 @@ impl Tray {
         self.tooltip.replace(update.tooltip);
         self.notify_icon(NIM_MODIFY, NIF_TIP, |data| data.szTip = tip);
         self.menu.replace(update.menu);
+        self.status.set(update.status);
 
         for (device, message) in update.notes {
             let sent = self.notify_icon(NIM_MODIFY, NIF_INFO, |data| {
@@ -223,15 +290,41 @@ impl Tray {
         }
     }
 
-    fn open_menu(&self) -> Result<()> {
+    fn build_menu(&self) -> Result<Menu> {
         let lines = self.menu.borrow().clone();
         let menu = Menu::new()?;
         for line in &lines {
             menu.add(line, 0, false)?;
         }
+        if matches!(self.status.get(), Status::Off | Status::NoAdapter) {
+            menu.add(text::MENU_SETTINGS, ID_BLUETOOTH_SETTINGS, true)?;
+        }
         menu.add_separator()?;
+        let current = self.threshold.load(Ordering::Relaxed);
+        let thresholds = Menu::new()?;
+        for percent in THRESHOLDS {
+            let id = ID_THRESHOLD + usize::from(percent);
+            thresholds.add_choice(&text::threshold(percent), id, percent == current)?;
+        }
+        menu.add_submenu(text::MENU_THRESHOLD, thresholds)?;
         menu.add(text::MENU_REFRESH, ID_REFRESH, true)?;
         menu.add(text::MENU_QUIT, ID_QUIT, true)?;
+        Ok(menu)
+    }
+
+    fn open_menu(&self) -> Result<()> {
+        // Menyn pumpar meddelanden, så ett nytt klick kan komma medan den är öppen.
+        if self.menu_open.replace(true) {
+            return Ok(());
+        }
+        let chosen = self.choose_from_menu();
+        self.menu_open.set(false);
+        self.command(chosen?);
+        Ok(())
+    }
+
+    fn choose_from_menu(&self) -> Result<usize> {
+        let menu = self.build_menu()?;
 
         let mut point = POINT::default();
         // SAFETY: fönstret och menyn är våra och lever under anropen. Fönstret måste ligga överst,
@@ -242,19 +335,42 @@ impl Tray {
             let flags = TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_RETURNCMD;
             TrackPopupMenuEx(menu.0, flags.0, point.x, point.y, self.window, None).0
         };
-        match usize::try_from(chosen) {
-            Ok(ID_REFRESH) => {
-                logger::get().info("manual_refresh", &[]);
-                let _ = self.refresh.send(());
+        Ok(usize::try_from(chosen).unwrap_or(0))
+    }
+
+    fn command(&self, id: usize) {
+        let log = logger::get();
+        match id {
+            ID_REFRESH => {
+                log.info("manual_refresh", &[]);
+                let _ = self.waker.0.send(Wake::User);
             }
-            Ok(ID_QUIT) => {
-                logger::get().info("quit_requested", &[]);
+            ID_QUIT => {
+                log.info("quit_requested", &[]);
                 // SAFETY: körs på fönstertråden.
                 unsafe { PostQuitMessage(0) };
             }
-            _ => {}
+            ID_BLUETOOTH_SETTINGS => {
+                // SAFETY: strängarna är statiska.
+                unsafe { ShellExecuteW(None, w!("open"), w!("ms-settings:bluetooth"), None, None, SW_SHOWNORMAL) };
+            }
+            _ => {
+                let chosen = THRESHOLDS.iter().find(|&&t| ID_THRESHOLD + usize::from(t) == id);
+                if let Some(&percent) = chosen {
+                    self.set_threshold(percent);
+                }
+            }
         }
-        Ok(())
+    }
+
+    fn set_threshold(&self, percent: u8) {
+        let log = logger::get();
+        log.info("threshold_changed", &[("percent", percent.into())]);
+        if let Err(error) = self.settings.set_threshold(percent) {
+            log.error("settings_save_failed", &[("error", error.to_string().into())]);
+        }
+        self.threshold.store(percent, Ordering::Relaxed);
+        let _ = self.waker.0.send(Wake::Settings);
     }
 }
 
@@ -263,7 +379,7 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
     if let Some(tray) = TRAY.with_borrow(|t| *t) {
         match message {
             WM_TRAY => {
-                if lparam.0 as u32 == WM_RBUTTONUP
+                if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP)
                     && let Err(error) = tray.open_menu()
                 {
                     logger::get().error("menu_failed", &[("error", error.to_string().into())]);
@@ -310,9 +426,7 @@ fn create_window() -> Result<HWND> {
             lpszClassName: WINDOW_CLASS,
             ..Default::default()
         };
-        if RegisterClassExW(&class) == 0 {
-            return Err(windows::core::Error::from_thread().into());
-        }
+        register_class(&class)?;
         Ok(CreateWindowExW(
             WINDOW_EX_STYLE(0),
             class.lpszClassName,
@@ -355,6 +469,33 @@ impl Menu {
         })
     }
 
+    /// Ett av flera val där ett är markerat.
+    fn add_choice(&self, label: &str, id: usize, chosen: bool) -> Result<()> {
+        let label = HSTRING::from(label);
+        self.insert(MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_ID | MIIM_STRING | MIIM_STATE | MIIM_FTYPE,
+            fType: MFT_RADIOCHECK,
+            fState: if chosen { MFS_CHECKED } else { MFS_ENABLED },
+            wID: id as u32,
+            dwTypeData: PWSTR(label.as_ptr().cast_mut()),
+            ..Default::default()
+        })
+    }
+
+    fn add_submenu(&self, label: &str, submenu: Menu) -> Result<()> {
+        let label = HSTRING::from(label);
+        self.insert(MENUITEMINFOW {
+            cbSize: size_of::<MENUITEMINFOW>() as u32,
+            fMask: MIIM_STRING | MIIM_SUBMENU,
+            hSubMenu: submenu.0,
+            dwTypeData: PWSTR(label.as_ptr().cast_mut()),
+            ..Default::default()
+        })?;
+        std::mem::forget(submenu); // förstörs nu tillsammans med den här menyn
+        Ok(())
+    }
+
     fn add_separator(&self) -> Result<()> {
         self.insert(MENUITEMINFOW {
             cbSize: size_of::<MENUITEMINFOW>() as u32,
@@ -372,10 +513,10 @@ impl Drop for Menu {
     }
 }
 
-fn create_icon(level: Option<u8>) -> Result<HICON> {
+fn create_icon(level: Option<u8>, red_limit: u8) -> Result<HICON> {
     // SAFETY: anropet saknar förkrav.
     let size = usize::try_from(unsafe { GetSystemMetrics(SM_CXICON) }).unwrap_or(32);
-    let image = icon::draw_scaled(level, size);
+    let image = icon::draw_scaled(level, red_limit, size);
     let side = image.size as i32;
     let info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -409,5 +550,159 @@ fn create_icon(level: Option<u8>) -> Result<HICON> {
         let _ = DeleteObject(HGDIOBJ(color.0));
         let _ = DeleteObject(HGDIOBJ(mask.0));
         Ok(icon?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+
+    use super::*;
+    use crate::logic::Device;
+
+    fn settings(name: &str) -> Settings {
+        Settings::at(format!(
+            "Software\\BluetoothBatteryMonitor-test-{name}-{}",
+            std::process::id()
+        ))
+    }
+
+    /// Radernas text och om de är markerade. Undermenyns rader är indragna, avskiljare tomma.
+    fn rows(menu: HMENU, indent: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        // SAFETY: menyn lever under anropen, och bufferten följer med som slice.
+        unsafe {
+            for i in 0..GetMenuItemCount(Some(menu)) {
+                let mut buffer = [0; 200];
+                let length = GetMenuStringW(menu, i as u32, Some(&mut buffer), MF_BYPOSITION) as usize;
+                let text = String::from_utf16_lossy(&buffer[..length]);
+                let submenu = GetSubMenu(menu, i);
+                let state = if submenu.is_invalid() {
+                    GetMenuState(menu, i as u32, MF_BYPOSITION)
+                } else {
+                    0
+                };
+                let mark = if state & MF_CHECKED.0 != 0 { " (vald)" } else { "" };
+                out.push(format!("{indent}{text}{mark}"));
+                if !submenu.is_invalid() {
+                    out.extend(rows(submenu, "  "));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn menu_shows_status_and_saves_the_threshold() {
+        let settings = settings("menu");
+        let (_updates, updates) = mpsc::channel();
+        let (waker, wakes) = mpsc::channel();
+        let tray = Tray::new(settings.clone(), updates, Waker(waker)).unwrap();
+        let off = Reading {
+            status: Status::Off,
+            devices: Vec::new(),
+        };
+        tray.apply(summarize(&off, &mut LowBattery::default(), 20));
+        let expected = |chosen: &str| {
+            let mut rows = vec!["Bluetooth är avstängt", text::MENU_SETTINGS, "", "Varna vid"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            for choice in ["Av", "10 %", "15 %", "20 %", "30 %"] {
+                let mark = if choice == chosen { " (vald)" } else { "" };
+                rows.push(format!("  {choice}{mark}"));
+            }
+            rows.extend(["Uppdatera nu".into(), "Avsluta".into()]);
+            rows
+        };
+        assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("20 %"));
+
+        tray.command(ID_THRESHOLD + 30);
+        assert_eq!(settings.threshold(), 30);
+        assert_eq!(wakes.try_recv(), Ok(Wake::Settings));
+        assert_eq!(rows(tray.build_menu().unwrap().0, ""), expected("30 %"));
+        settings.remove().unwrap();
+        // SAFETY: fönstret skapades på den här tråden.
+        unsafe { DestroyWindow(tray.window) }.unwrap();
+    }
+
+    #[test]
+    fn failed_read_keeps_levels_and_settings_do_not_read_again() {
+        let (sender, wakes) = mpsc::channel();
+        let waker = Waker(sender);
+        let threshold = AtomicU8::new(20);
+        let mut reads = Vec::new();
+        let mut updates = Vec::new();
+        let source = |_: &Waker, force| {
+            reads.push(force);
+            match reads.len() {
+                1 => Ok(Reading {
+                    status: Status::Ready,
+                    devices: vec![Device::new("A", "Mus", Some(25))],
+                }),
+                _ => Err("fel".into()),
+            }
+        };
+        let stop = std::panic::AssertUnwindSafe(|| {
+            poll(source, &wakes, &waker, &threshold, |update| {
+                updates.push((update.tooltip, update.notes.len()));
+                match updates.len() {
+                    1 => waker.radio_changed(),
+                    2 => {
+                        threshold.store(30, Ordering::Relaxed);
+                        waker.0.send(Wake::Settings).unwrap();
+                    }
+                    _ => std::panic::resume_unwind(Box::new(())),
+                }
+            });
+        });
+        assert!(std::panic::catch_unwind(stop).is_err());
+        assert_eq!(reads, [false, true]);
+        let failed = "Enheterna kunde inte läsas\nMus: 25 %";
+        let expected = [("Mus: 25 %", 0), (failed, 0), (failed, 1)];
+        assert_eq!(updates, expected.map(|(tooltip, notes)| (tooltip.to_owned(), notes)));
+    }
+
+    /// Hela kedjan med en riktig ikon, som syns en kort stund.
+    #[test]
+    fn runs_until_closed() {
+        let (read_tx, read_rx) = mpsc::channel();
+        let app = thread::spawn(move || {
+            let source = move |_: &Waker, force| {
+                read_tx.send(force).unwrap();
+                Ok(Reading {
+                    status: Status::Ready,
+                    devices: vec![Device::new("A", "Test", Some(80))],
+                })
+            };
+            run(settings("run"), source).map_err(|e| e.to_string())
+        });
+        assert!(!read_rx.recv_timeout(Duration::from_secs(10)).unwrap());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let id = {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::System::Threading::GetThreadId;
+            // SAFETY: tråden lever, den inväntas längre ned.
+            unsafe { GetThreadId(windows::Win32::Foundation::HANDLE(app.as_raw_handle())) }
+        };
+        while !app.is_finished() && Instant::now() < deadline {
+            let mut window = None;
+            // SAFETY: sökningen har inga förkrav, och utparametrar behövs inte.
+            unsafe {
+                while let Ok(found) = FindWindowExW(None, window, WINDOW_CLASS, None) {
+                    window = Some(found);
+                    let mut process = 0;
+                    if GetWindowThreadProcessId(found, Some(&mut process)) == id && process == GetCurrentProcessId() {
+                        let _ = PostMessageW(Some(found), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(app.is_finished(), "avslutades inte");
+        assert_eq!(app.join().unwrap(), Ok(()));
     }
 }

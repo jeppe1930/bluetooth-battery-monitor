@@ -16,23 +16,25 @@ pub struct AirPods {
 }
 
 impl AirPods {
-    /// `now` är väggklocka i sekunder. `scan` anropas bara när en ny skanning behövs (eller vid `force`).
+    /// `now` är väggklocka i sekunder. `scan` anropas bara när en ny skanning behövs (eller vid `force`) och får
+    /// de parade modellerna.
     pub fn expand(
         &mut self,
         devices: Vec<Device>,
         force: bool,
         now: f64,
         log: &dyn Log,
-        scan: impl FnOnce() -> Option<PodLevels>,
+        scan: impl FnOnce(&[u16]) -> Option<PodLevels>,
     ) -> Vec<Device> {
-        let Some(base) = devices.iter().find(|d| is_unread_airpods(d)).cloned() else {
+        if !devices.iter().any(is_unread_airpods) {
             return devices;
-        };
+        }
 
         let mut levels = None;
         if force || now - self.last_scan >= SCAN_INTERVAL_SECONDS {
             self.last_scan = now; // även en misslyckad skanning räknas
-            levels = scan();
+            let unread = devices.iter().filter(|d| is_unread_airpods(d));
+            levels = scan(&unread.filter_map(|d| d.model).collect::<Vec<_>>());
             if let Some(found) = levels {
                 self.last = Some((now, found));
                 log.info(
@@ -41,6 +43,9 @@ impl AirPods {
                         ("left", found.left.into()),
                         ("right", found.right.into()),
                         ("case", found.case.into()),
+                        ("charging_left", found.charging.left.into()),
+                        ("charging_right", found.charging.right.into()),
+                        ("charging_case", found.charging.case.into()),
                         ("model", format!("0x{:04X}", found.model).into()),
                     ],
                 );
@@ -61,15 +66,26 @@ impl AirPods {
             return devices;
         };
 
-        let mut result: Vec<Device> = devices.into_iter().filter(|d| !is_unread_airpods(d)).collect();
+        // Nivåerna hör till paret med samma modell. Andra par med känd modell finns kvar som okända.
+        let (unread, mut result): (Vec<Device>, Vec<Device>) = devices.into_iter().partition(is_unread_airpods);
+        let same_model = |d: &&Device| d.model == Some(levels.model);
+        let Some(base) = unread.iter().find(same_model).or(unread.first()) else {
+            return result;
+        };
+        let others = unread.iter().filter(|d| d.id != base.id && d.model.is_some());
+        result.extend(others.cloned());
         if levels.over_ear {
-            result.push(Device::new(base.id, base.name, levels.left));
+            result.push(Device {
+                charging: levels.charging.left,
+                battery: levels.left,
+                ..base.clone()
+            });
             return result;
         }
-        for (suffix, level, kind) in [
-            ("vänster", levels.left, Kind::Pod),
-            ("höger", levels.right, Kind::Pod),
-            ("fodral", levels.case, Kind::Case),
+        for (suffix, level, kind, charging) in [
+            ("vänster", levels.left, Kind::Pod, levels.charging.left),
+            ("höger", levels.right, Kind::Pod, levels.charging.right),
+            ("fodral", levels.case, Kind::Case, levels.charging.case),
         ] {
             if level.is_some() {
                 result.push(Device {
@@ -77,6 +93,8 @@ impl AirPods {
                     name: format!("{} ({suffix})", base.name),
                     battery: level,
                     kind,
+                    charging,
+                    model: base.model,
                 });
             }
         }
@@ -86,4 +104,53 @@ impl AirPods {
 
 fn is_unread_airpods(device: &Device) -> bool {
     device.battery.is_none() && device.name.to_lowercase().contains("airpods")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::packet::Charging;
+    use super::super::record::{Field, Level};
+    use super::*;
+
+    struct Quiet;
+    impl Log for Quiet {
+        fn log(&self, _: Level, _: &str, _: &[Field]) {}
+    }
+
+    fn paired(id: &str, model: Option<u16>) -> Device {
+        Device {
+            model,
+            ..Device::new(id, "AirPods", None)
+        }
+    }
+
+    #[test]
+    fn levels_go_to_the_pair_with_the_same_model() {
+        let mut state = AirPods::default();
+        let levels = PodLevels {
+            left: Some(55),
+            right: None,
+            case: Some(95),
+            over_ear: false,
+            charging: Charging {
+                left: true,
+                ..Charging::default()
+            },
+            model: 0x0E20,
+        };
+        let devices = vec![paired("A", Some(0x1420)), paired("B", Some(0x0E20)), paired("C", None)];
+        let result = state.expand(devices, true, 1000.0, &Quiet, |models| {
+            assert_eq!(models, [0x1420, 0x0E20]);
+            Some(levels)
+        });
+        let short: Vec<_> = result.iter().map(|d| (d.id.as_str(), d.battery, d.charging)).collect();
+        assert_eq!(
+            short,
+            [
+                ("A", None, false),
+                ("B#vänster", Some(55), true),
+                ("B#fodral", Some(95), false)
+            ]
+        );
+    }
 }

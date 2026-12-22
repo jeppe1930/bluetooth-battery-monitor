@@ -6,15 +6,17 @@ use std::time::{Duration, Instant};
 
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementType, BluetoothLEAdvertisementWatcher,
-    BluetoothLEAdvertisementWatcherStatus as Status, BluetoothLEScanningMode,
+    BluetoothLEAdvertisementWatcherStatus as WatcherStatus, BluetoothLEScanningMode,
 };
 use windows::Devices::Bluetooth::BluetoothAdapter;
-use windows::Devices::Radios::RadioState;
+use windows::Devices::Radios::{Radio, RadioState};
 use windows::Foundation::TypedEventHandler;
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::core::HSTRING;
 
 use super::{Result, logger};
+use crate::logic::Status;
 use crate::logic::advert::{APPLE_ID, Adverts, Summary};
 use crate::logic::packet::PodLevels;
 use crate::logic::record::Log;
@@ -30,9 +32,69 @@ pub fn init_thread() {
     }
 }
 
-pub fn scan_airpods() -> Option<PodLevels> {
+/// Bluetooth-radions läge. `changed` anropas när användaren slår av eller på Bluetooth.
+pub struct Monitor {
+    changed: Arc<dyn Fn() + Send + Sync>,
+    /// Adapterns ID och radion vi lyssnar på.
+    watched: Option<(HSTRING, Radio, i64)>,
+}
+
+impl Monitor {
+    pub fn new(changed: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            changed: Arc::new(changed),
+            watched: None,
+        }
+    }
+
+    /// Går läget inte att avgöra antas allt fungera, så att en läsning ändå görs.
+    pub fn status(&mut self) -> Status {
+        self.read().unwrap_or_else(|error| {
+            logger::get().warning("bluetooth_status_failed", &[("error", error.to_string().into())]);
+            Status::Ready
+        })
+    }
+
+    fn read(&mut self) -> windows::core::Result<Status> {
+        let adapter = match BluetoothAdapter::GetDefaultAsync()?.join() {
+            Ok(adapter) => adapter,
+            // Ett lyckat anrop utan svar betyder att det inte finns någon adapter.
+            Err(error) if error.code().is_ok() => {
+                self.unwatch();
+                return Ok(Status::NoAdapter);
+            }
+            Err(error) => return Err(error),
+        };
+        let id = adapter.DeviceId()?;
+        if self.watched.as_ref().is_none_or(|(watched, ..)| *watched != id) {
+            self.unwatch();
+            let radio = adapter.GetRadioAsync()?.join()?;
+            let changed = Arc::clone(&self.changed);
+            let token = radio.StateChanged(&TypedEventHandler::new(move |_, _| {
+                changed();
+                Ok(())
+            }))?;
+            self.watched = Some((id, radio, token));
+        }
+        let state = match &self.watched {
+            Some((_, radio, _)) => radio.State()?,
+            None => RadioState::Unknown,
+        };
+        Ok(match state {
+            RadioState::Off | RadioState::Disabled => Status::Off,
+            _ => Status::Ready,
+        })
+    }
+
+    fn unwatch(&mut self) {
+        if let Some((_, radio, token)) = self.watched.take() {
+            let _ = radio.RemoveStateChanged(token);
+        }
+    }
+}
+pub fn scan_airpods(models: &[u16]) -> Option<PodLevels> {
     let log = logger::get();
-    match scan() {
+    match scan(models) {
         Ok(summary) => {
             log.debug(
                 "ble_scan_done",
@@ -41,6 +103,7 @@ pub fn scan_airpods() -> Option<PodLevels> {
                     ("apple_packets", summary.apple_packets.into()),
                     ("proximity_packets", summary.proximity_packets.into()),
                     ("too_weak", summary.too_weak.into()),
+                    ("other_model", summary.other_model.into()),
                     ("model", summary.best.map(|l| format!("0x{:04X}", l.model)).into()),
                 ],
             );
@@ -53,7 +116,8 @@ pub fn scan_airpods() -> Option<PodLevels> {
     }
 }
 
-pub fn scan() -> Result<Summary> {
+/// `models` är de parade modellerna. Är den tom godtas alla.
+pub fn scan(models: &[u16]) -> Result<Summary> {
     let adapter = BluetoothAdapter::GetDefaultAsync()?
         .join()
         .map_err(|e| format!("No Bluetooth adapter found: {e}"))?;
@@ -83,21 +147,21 @@ pub fn scan() -> Result<Summary> {
     let result = listen(&watcher);
     let _ = watcher.Stop();
     let deadline = Instant::now() + STOP_TIMEOUT;
-    while watcher.Status()? == Status::Stopping && Instant::now() < deadline {
+    while watcher.Status()? == WatcherStatus::Stopping && Instant::now() < deadline {
         sleep(Duration::from_millis(10));
     }
     let _ = watcher.RemoveReceived(token);
     result?;
-    Ok(adverts.lock().unwrap_or_else(PoisonError::into_inner).summary())
+    Ok(adverts.lock().unwrap_or_else(PoisonError::into_inner).summary(models))
 }
 
 fn listen(watcher: &BluetoothLEAdvertisementWatcher) -> Result<()> {
-    while watcher.Status()? == Status::Created {
+    while watcher.Status()? == WatcherStatus::Created {
         sleep(Duration::from_millis(10));
     }
     match watcher.Status()? {
-        Status::Started => {}
-        Status::Aborted => return Err("Failed to start scanner. Is Bluetooth turned on?".into()),
+        WatcherStatus::Started => {}
+        WatcherStatus::Aborted => return Err("Failed to start scanner. Is Bluetooth turned on?".into()),
         other => return Err(format!("Unexpected watcher status: {}", other.0).into()),
     }
     sleep(SCAN_TIME);

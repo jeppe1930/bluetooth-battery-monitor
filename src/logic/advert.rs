@@ -25,6 +25,8 @@ pub struct Summary {
     pub apple_packets: usize,
     pub proximity_packets: usize,
     pub too_weak: usize,
+    /// Tydliga AirPods-paket från en annan modell än de parade, alltså någon annans.
+    pub other_model: usize,
     pub best: Option<PodLevels>,
 }
 
@@ -48,7 +50,8 @@ impl Adverts {
         }
     }
 
-    pub fn summary(&self) -> Summary {
+    /// `models` är de parade AirPods modeller. Är den tom är modellen okänd, och då godtas alla.
+    pub fn summary(&self, models: &[u16]) -> Summary {
         let mut out = Summary {
             advertisers: self.0.len(),
             ..Summary::default()
@@ -63,6 +66,8 @@ impl Adverts {
             out.proximity_packets += 1;
             if sender.rssi < MIN_RSSI {
                 out.too_weak += 1;
+            } else if !models.is_empty() && !models.contains(&levels.model) {
+                out.other_model += 1;
             } else if best_rssi.is_none_or(|best| sender.rssi > best) {
                 best_rssi = Some(sender.rssi);
                 out.best = Some(levels);
@@ -83,7 +88,7 @@ mod tests {
     }
 
     fn left(adverts: &Adverts) -> Option<u8> {
-        adverts.summary().best.and_then(|l| l.left)
+        adverts.summary(&[]).best.and_then(|l| l.left)
     }
 
     #[test]
@@ -106,11 +111,25 @@ mod tests {
             apple_packets: 2,
             proximity_packets: 1,
             too_weak: 1,
+            other_model: 0,
             best: None,
         };
-        assert_eq!(a.summary(), expected);
+        assert_eq!(a.summary(&[]), expected);
         a.received(1, false, -75, pods(0x1F));
         assert_eq!(left(&a), Some(15));
+    }
+
+    #[test]
+    fn a_stronger_signal_from_another_model_does_not_hide_ours() {
+        let mut other = pods(0x9F).unwrap();
+        other[3] = 0x0E;
+        let mut a = Adverts::default();
+        a.received(1, false, -40, Some(other));
+        a.received(2, false, -60, pods(0x2F));
+        let ours = a.summary(&[0x1420]);
+        assert_eq!((ours.best.and_then(|l| l.left), ours.other_model), (Some(25), 1));
+        assert_eq!(a.summary(&[0x1320]).best, None);
+        assert_eq!(left(&a), Some(95), "okänd modell: alla godtas");
     }
 
     #[test]
@@ -121,7 +140,7 @@ mod tests {
         assert_eq!(left(&a), Some(15));
         a.received(1, true, -60, pods(0x2F));
         a.received(1, false, -90, pods(0x3F));
-        assert_eq!((left(&a), a.summary().too_weak), (None, 1));
+        assert_eq!((left(&a), a.summary(&[]).too_weak), (None, 1));
         a.received(1, false, -60, None);
         assert_eq!(left(&a), Some(25));
     }

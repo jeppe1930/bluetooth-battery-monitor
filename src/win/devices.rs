@@ -14,8 +14,8 @@ use windows::Win32::Foundation::DEVPROPKEY;
 use windows::core::{GUID, HSTRING};
 
 use super::{Result, logger, process};
-use crate::logic::Device;
 use crate::logic::record::Log;
+use crate::logic::{Device, pnp};
 
 const UNKNOWN_NAME: &str = "Okänd enhet";
 
@@ -67,8 +67,13 @@ pub fn read_devices() -> Result<Vec<Device>> {
 
 pub fn read_native() -> Result<Vec<Device>> {
     let mut devices = Vec::new();
+    // Tjänsterna kan vara frånkopplade fast enheten är parad, så här räknas även de.
+    let models: Vec<(String, u16)> = instance_ids("BTHENUM", 0)?
+        .iter()
+        .filter_map(|id| pnp::apple_model(id))
+        .collect();
     for enumerator in ["BTHENUM", "BTHLE"] {
-        for instance_id in instance_ids(enumerator)? {
+        for instance_id in instance_ids(enumerator, CM_GETIDLIST_FILTER_PRESENT)? {
             let id = instance_id.to_uppercase();
             if !(id.starts_with("BTHENUM\\DEV_") || id.starts_with("BTHLE\\DEV_")) {
                 continue;
@@ -83,19 +88,28 @@ pub fn read_native() -> Result<Vec<Device>> {
             }
             let name = NAMES.iter().find_map(|key| string_property(node, key));
             let battery = property(node, &BATTERY, DEVPROP_TYPE_BYTE).map(|bytes| bytes[0]);
-            devices.push(Device::new(id, name.unwrap_or_else(|| UNKNOWN_NAME.into()), battery));
+            let model = pnp::device_address(&id).and_then(|address| models.iter().find(|(a, _)| a == address));
+            devices.push(Device {
+                model: model.map(|(_, model)| *model),
+                ..Device::new(id, name.unwrap_or_else(|| UNKNOWN_NAME.into()), battery)
+            });
         }
     }
     Ok(devices)
 }
 
-fn instance_ids(enumerator: &str) -> Result<Vec<String>> {
+fn instance_ids(enumerator: &str, flags: u32) -> Result<Vec<String>> {
     let filter = HSTRING::from(enumerator);
-    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    let flags = CM_GETIDLIST_FILTER_ENUMERATOR | flags;
     let mut size = 0;
     // SAFETY: utparametern och strängen lever under anropet.
-    if unsafe { CM_Get_Device_ID_List_SizeW(&mut size, &filter, flags) } != CR_SUCCESS {
-        return Err(format!("CM_Get_Device_ID_List_SizeW misslyckades för {enumerator}").into());
+    let result = unsafe { CM_Get_Device_ID_List_SizeW(&mut size, &filter, flags) };
+    if result != CR_SUCCESS {
+        return Err(format!(
+            "CM_Get_Device_ID_List_SizeW misslyckades för {enumerator}: {}",
+            result.0
+        )
+        .into());
     }
     let mut buffer = vec![0; size as usize];
     // SAFETY: buffertens längd följer med i slicen.
@@ -158,4 +172,17 @@ pub fn read_powershell() -> Result<Vec<Device>> {
             Ok(Device::new(id, name, row["battery"].as_f64().map(|b| b as u8)))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Så är det på en dator utan Bluetooth. Ett fel hade startat PowerShell varje minut.
+    #[test]
+    fn missing_enumerator_is_an_empty_list() {
+        for flags in [0, CM_GETIDLIST_FILTER_PRESENT] {
+            assert_eq!(instance_ids("BTBATTERYTEST", flags).unwrap(), Vec::<String>::new());
+        }
+    }
 }

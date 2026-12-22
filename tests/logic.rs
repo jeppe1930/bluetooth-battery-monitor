@@ -6,10 +6,10 @@ use std::io::BufReader;
 use std::path::PathBuf;
 
 use btbattery::logic::airpods::AirPods;
-use btbattery::logic::low_battery::LowBattery;
-use btbattery::logic::packet::{PodLevels, parse_packet};
+use btbattery::logic::low_battery::{DEFAULT_THRESHOLD, LowBattery};
+use btbattery::logic::packet::{Charging, PodLevels, parse_packet};
 use btbattery::logic::record::{Field, Level, Log, Value as Field_, format_line};
-use btbattery::logic::{Device, Kind, icon, logo, lowest, paths, text};
+use btbattery::logic::{Device, Kind, Reading, Status, icon, logo, lowest, paths, text};
 use serde_json::{Value, json};
 
 fn path(name: &str) -> PathBuf {
@@ -41,21 +41,20 @@ fn levels(v: &Value) -> Option<PodLevels> {
         right: opt_u8(&a[1]),
         case: opt_u8(&a[2]),
         over_ear: a[3].as_bool().unwrap(),
+        charging: Charging::default(),
         model: a[4].as_u64().unwrap() as u16,
     })
 }
 
 fn devices(v: &Value) -> Vec<Device> {
     let device = |d: &Value| Device {
-        id: d[0].as_str().unwrap().into(),
-        name: d[1].as_str().unwrap().into(),
-        battery: opt_u8(&d[2]),
         kind: match d[3].as_str().unwrap() {
             "device" => Kind::Device,
             "pod" => Kind::Pod,
             "case" => Kind::Case,
             other => panic!("okänd typ {other}"),
         },
+        ..Device::new(d[0].as_str().unwrap(), d[1].as_str().unwrap(), opt_u8(&d[2]))
     };
     v.as_array().unwrap().iter().map(device).collect()
 }
@@ -85,7 +84,7 @@ fn expand_airpods() {
                 step["force"].as_bool().unwrap(),
                 step["t"].as_f64().unwrap(),
                 &Quiet,
-                || {
+                |_| {
                     scanned.set(true);
                     levels(&step["scan"])
                 },
@@ -102,9 +101,16 @@ fn tray_texts_and_notifications() {
     for row in fixture("tray.json") {
         let devs = devices(&row["devices"]);
         assert_eq!(json!(lowest(&devs)), row["lowest"], "{row}");
-        assert_eq!(text::tooltip(&devs), row["title"].as_str().unwrap());
+        let reading = Reading {
+            status: Status::Ready,
+            devices: devs.clone(),
+        };
+        assert_eq!(text::tooltip(&reading), row["title"].as_str().unwrap());
 
-        let mut menu: Vec<Value> = text::menu_lines(&devs).into_iter().map(|l| json!([l, false])).collect();
+        let mut menu: Vec<Value> = text::menu_lines(&reading)
+            .into_iter()
+            .map(|l| json!([l, false]))
+            .collect();
         menu.extend([
             Value::Null,
             json!([text::MENU_REFRESH, true]),
@@ -113,12 +119,41 @@ fn tray_texts_and_notifications() {
         assert_eq!(Value::from(menu), row["menu"]);
 
         let notes: Vec<Value> = low
-            .update(&devs)
+            .update(&devs, DEFAULT_THRESHOLD)
             .into_iter()
             .map(|(d, b)| json!([text::notification(&d.name, b), text::NOTIFY_TITLE]))
             .collect();
         assert_eq!(Value::from(notes), row["notes"], "{row}");
     }
+}
+
+#[test]
+fn status_and_charging_texts() {
+    let device = Device {
+        charging: true,
+        ..Device::new("A", "Mus", Some(40))
+    };
+    let mut reading = Reading {
+        status: Status::Ready,
+        devices: vec![device],
+    };
+    assert_eq!(text::tooltip(&reading), "Mus: 40 % ⚡");
+    assert_eq!(text::menu_lines(&reading), ["Mus: 40 %, laddar"]);
+    reading.status = Status::ReadFailed;
+    assert_eq!(text::tooltip(&reading), "Enheterna kunde inte läsas\nMus: 40 % ⚡");
+    let off = Reading {
+        status: Status::Off,
+        devices: Vec::new(),
+    };
+    assert_eq!(text::tooltip(&off), "Bluetooth är avstängt");
+    assert_eq!(text::menu_lines(&off), ["Bluetooth är avstängt"]);
+}
+
+#[test]
+fn icon_is_red_up_to_the_limit() {
+    let red = |level, limit| icon::draw(Some(level), limit).rgba == icon::draw(Some(level), 100).rgba;
+    assert!(red(30, 30) && red(15, 15));
+    assert!(!red(31, 30) && !red(16, 15));
 }
 
 #[test]
@@ -187,7 +222,7 @@ fn icons_are_pixel_identical() {
 
         for i in 0..=101 {
             let level = (i > 0).then(|| (i - 1) as u8);
-            let image = icon::draw_scaled(level, size);
+            let image = icon::draw_scaled(level, DEFAULT_THRESHOLD, size);
             for y in 0..size {
                 let start = ((i / 17 * size + y) * width + i % 17 * size) * 4;
                 let expected = &sheet[start..start + size * 4];
@@ -201,7 +236,7 @@ fn icons_are_pixel_identical() {
 #[test]
 fn icon_handles_any_level() {
     for level in 0..=u8::MAX {
-        icon::draw_scaled(Some(level), 16);
+        icon::draw_scaled(Some(level), DEFAULT_THRESHOLD, 16);
     }
 }
 
