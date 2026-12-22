@@ -1,3 +1,4 @@
+pub mod advert;
 pub mod airpods;
 pub mod icon;
 pub mod low_battery;

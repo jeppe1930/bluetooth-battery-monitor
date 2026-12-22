@@ -226,6 +226,19 @@ def icons():
     print("textmasker:", len(masks), "byte")
 
 
+# ---------------------------------------------------------------- appens ikon
+
+
+def app_icon():
+    sys.path.insert(0, str(ROOT))
+    for name in ("tkinter", "tkinter.filedialog", "tkinter.messagebox", "tkinter.ttk", "tkinter.font"):
+        sys.modules[name] = types.SimpleNamespace(Label=object, Canvas=object, filedialog=None, messagebox=None, ttk=None, font=None)
+    import wizard
+
+    images = [Image.open(io.BytesIO(wizard.icon_png(s))) for s in (256, 64, 48, 32, 24, 20, 16)]
+    images[0].save(ROOT / "assets" / "app.ico", sizes=[i.size for i in images], append_images=images[1:])
+
+
 OUT.mkdir(parents=True, exist_ok=True)
 packets()
 expansions()
@@ -233,3 +246,4 @@ tray_states()
 loglines()
 paths()
 icons()
+app_icon()
