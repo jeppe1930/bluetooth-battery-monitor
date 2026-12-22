@@ -164,6 +164,10 @@ def _schedule_delete(app_dir: Path) -> None:
     if not is_app_dir(app_dir):
         log.warning("skip_remove_dir", extra={"dir": str(app_dir), "reason": "inte en appmapp"})
         return
+    _schedule_remove(app_dir)
+
+
+def _schedule_remove(app_dir: Path) -> None:
     cleanup = (
         f"$d={_ps_quote(str(app_dir))};"
         "for($i=0;$i -lt 15;$i++){Start-Sleep 2;Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $d;"
@@ -196,33 +200,101 @@ def _make_shortcut(lnk: Path, target: Path, args: str, workdir: Path) -> None:
 
 
 def install(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, step) -> None:
-    import winreg
-
     log.info("install_start", extra={"dir": str(app_dir), "autostart": autostart, "shortcuts": shortcuts})
     ok, message = validate_dir(str(app_dir))
     if not ok:
         raise InstallError(message)
 
+    fresh = not is_app_dir(app_dir)
+    # Vad den här körningen ändrat och tidigare värden, så rollback kan återställa i stället för att bara radera
+    # (viktigt när appen flyttas och en äldre installation fortfarande är registrerad).
+    created: dict[str, object] = {}
+    try:
+        _install_steps(app_dir, autostart, shortcuts, start_now, step, created)
+    except Exception as exc:
+        log.error("install_failed", exc_info=True, extra={"fresh": fresh, "changes": sorted(created)})
+        if fresh:
+            _rollback(app_dir, created)
+            raise InstallError(f"{exc}\n\nÄndringarna har ångrats.") from exc
+        raise  # uppdatering: den tidigare installationen är orörd tills src byts in sist
+
+
+def _read_run_value() -> str | None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+            return winreg.QueryValueEx(key, APP_ID)[0]
+    except OSError:
+        return None
+
+
+def _read_uninstall_values() -> list[tuple[str, object, int]] | None:
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _UNINSTALL_KEY) as key:
+            values, i = [], 0
+            while True:
+                try:
+                    values.append(winreg.EnumValue(key, i))
+                except OSError:
+                    return values
+                i += 1
+    except OSError:
+        return None
+
+
+def _rollback(app_dir: Path, created: dict[str, object]) -> None:
+    import winreg
+
+    log.warning("rollback_start", extra={"dir": str(app_dir), "changes": sorted(created)})
+    stop_running(app_dir)
+    if "run" in created:
+        try:
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
+                if created["run"] is None:
+                    winreg.DeleteValue(key, APP_ID)
+                else:
+                    winreg.SetValueEx(key, APP_ID, 0, winreg.REG_SZ, created["run"])
+        except OSError:
+            log.warning("rollback_run_value_failed", exc_info=True)
+    if "key" in created:
+        try:
+            if created["key"] is None:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, _UNINSTALL_KEY)
+            else:
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _UNINSTALL_KEY) as key:
+                    for name, value, kind in created["key"]:
+                        winreg.SetValueEx(key, name, 0, kind, value)
+        except OSError:
+            log.warning("rollback_uninstall_key_failed", exc_info=True)
+    if created.get("menu") is True:  # bara om ingen äldre installation äger genvägarna
+        _powershell(f"Remove-Item -Recurse -Force -ErrorAction SilentlyContinue {_ps_quote(str(start_menu_dir()))}")
+    shutil.rmtree(app_dir, ignore_errors=True)
+    if app_dir.exists():
+        _schedule_remove(app_dir)
+    log.info("rollback_done")
+
+
+def _install_steps(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, step, created: dict[str, object]) -> None:
+    import winreg
+
     step("Stänger körande instans")
     stop_running(app_dir)
     previous = installed_dir()
-    if previous is not None and not _same(previous, app_dir):
-        # Appen flyttas till en ny mapp: ta bort den gamla så inget blir kvar.
-        step("Tar bort tidigare installation")
-        stop_running(previous)
-        _schedule_delete(previous)
+    if previous is not None and _same(previous, app_dir):
+        previous = None
 
     step("Kopierar filer")
     app_dir.mkdir(parents=True, exist_ok=True)
-    if not _same(HERE, app_dir):
-        src_dst = app_dir / "src"
-        if src_dst.exists():
-            shutil.rmtree(src_dst)
-        shutil.copytree(HERE / "src", src_dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    src_new = app_dir / "src.new"
+    copying = not _same(HERE, app_dir)
+    if copying:
+        shutil.rmtree(src_new, ignore_errors=True)
+        shutil.copytree(HERE / "src", src_new, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for name in _COPIED_FILES:
             shutil.copy2(HERE / name, app_dir / name)
-    (app_dir / "launch.pyw").write_text(_LAUNCHER, encoding="utf-8")
-
     venv_dir = app_dir / "venv"
     if not (venv_dir / "Scripts" / "pythonw.exe").exists():
         step("Skapar virtuell miljö")
@@ -233,6 +305,16 @@ def install(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, st
         "pip install",
     )
 
+    # Byt in den nya koden först nu när beroenden är på plats.
+    if copying:
+        src_dst, src_old = app_dir / "src", app_dir / "src.old"
+        shutil.rmtree(src_old, ignore_errors=True)
+        if src_dst.exists():
+            src_dst.rename(src_old)
+        src_new.rename(src_dst)
+        shutil.rmtree(src_old, ignore_errors=True)
+    (app_dir / "launch.pyw").write_text(_LAUNCHER, encoding="utf-8")
+
     pythonw = venv_dir / "Scripts" / "pythonw.exe"
     launch = app_dir / "launch.pyw"
     command = f'"{pythonw}" "{launch}"'
@@ -240,21 +322,24 @@ def install(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, st
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _RUN_KEY) as key:
         if autostart:
             step("Aktiverar autostart")
+            created["run"] = _read_run_value()
             winreg.SetValueEx(key, APP_ID, 0, winreg.REG_SZ, command)
         else:
             try:
                 winreg.DeleteValue(key, APP_ID)
             except OSError:
-                pass
+                log.info("autostart_already_absent")
 
     if shortcuts:
         step("Skapar genvägar i Startmenyn")
+        created["menu"] = previous is None
         menu = start_menu_dir()
         _make_shortcut(menu / f"{APP_NAME}.lnk", pythonw, f'"{launch}"', app_dir)
         _make_shortcut(menu / f"Avinstallera {APP_NAME}.lnk", pythonw, f'"{app_dir / "installer.py"}" --uninstall', app_dir)
 
     step("Registrerar i Appar och funktioner")
     uninstall_cmd = f'"{pythonw}" "{app_dir / "installer.py"}" --uninstall'
+    created["key"] = _read_uninstall_values()
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _UNINSTALL_KEY) as key:
         for name, value in (
             ("DisplayName", APP_NAME),
@@ -267,9 +352,19 @@ def install(app_dir: Path, autostart: bool, shortcuts: bool, start_now: bool, st
         winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
 
+    if previous is not None:
+        # Den gamla installationen rörs först nu, när den nya är klar.
+        step("Tar bort tidigare installation")
+        stop_running(previous)
+        _schedule_delete(previous)
+
     if start_now:
         step("Startar appen")
-        subprocess.Popen([str(pythonw), str(launch)], cwd=app_dir, creationflags=_DETACHED | _NO_WINDOW, close_fds=True)
+        try:
+            subprocess.Popen([str(pythonw), str(launch)], cwd=app_dir, creationflags=_DETACHED | _NO_WINDOW, close_fds=True)
+        except OSError:
+            # Installationen är klar även om autostarten av den här gången misslyckas.
+            log.error("start_failed", exc_info=True)
     log.info("install_done", extra={"dir": str(app_dir)})
 
 

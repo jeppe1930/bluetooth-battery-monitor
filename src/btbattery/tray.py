@@ -49,6 +49,7 @@ class TrayApp:
     def __init__(self) -> None:
         self._devices: list[Device] = []
         self._notified_low: set[str] = set()
+        self._force_scan = False
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._icon = pystray.Icon(
@@ -70,6 +71,7 @@ class TrayApp:
 
     def _on_refresh(self, *_args) -> None:
         log.info("manual_refresh")
+        self._force_scan = True
         self._wake.set()
 
     def _on_quit(self, *_args) -> None:
@@ -80,7 +82,8 @@ class TrayApp:
 
     def _refresh(self) -> None:
         try:
-            self._devices = expand_airpods(read_devices())
+            force, self._force_scan = self._force_scan, False
+            self._devices = expand_airpods(read_devices(), force=force)
         except Exception:
             log.error("refresh_failed", exc_info=True)
             return

@@ -37,12 +37,19 @@ Något av följande tar bort allt (program, venv, autostart, genvägar, register
 
 ## Hur det fungerar
 
-- **Vanliga enheter:** PowerShell läser PnP-egenskapen `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, som
-  Windows fyller för klassisk Bluetooth (HFP) och BLE (GATT Battery Service).
+- **Vanliga enheter:** Windows PnP-egenskap `{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2`, som Windows fyller för
+  klassisk Bluetooth (HFP) och BLE (GATT Battery Service). Den läses direkt via CfgMgr32 (ctypes, ett par
+  millisekunder). Om det skulle misslyckas används PowerShell som reserv.
 - **AirPods:** Windows exponerar inget batteri för dem. Appen lyssnar i stället efter Apples BLE-annonser
   (`bleak`) och läser vänster, höger och fodral ur paketet. Kräver att AirPods är parade och att de
-  sänder, alltså i öronen eller med fodralet öppet. Om inget paket hörs visas senaste kända värde i upp till
-  15 minuter. Bara annonser med stark signal (> -75 dBm) används, så andras AirPods ignoreras.
+  sänder, alltså i öronen eller med fodralet öppet. Skanningen (4 s) görs högst var 150:e sekund, och
+  "Uppdatera nu" tvingar fram en ny. Om inget paket hörs visas senaste kända värde i upp till 15 minuter.
+  Bara annonser med stark signal (> -75 dBm) används, så andras AirPods ignoreras. Protokollet är
+  odokumenterat; paket med oväntad struktur ignoreras hellre än att ge fel nivåer.
+- **En instans:** en andra start avslutas direkt (named mutex), så du får aldrig två ikoner.
+- **Installationen är atomisk:** vid fel ångras allt som ändrats (mapp, autostart, registerpost, genvägar).
+  Vid en uppdatering byts den nya koden in först när beroendena installerats, och en gammal mapp tas bort
+  först när den nya fungerar.
 
 ## Loggar
 

@@ -182,7 +182,7 @@ class Wizard:
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
-            pass
+            api.log.warning("dpi_awareness_failed", exc_info=True)
         self.root = tk.Tk()
         self.root.report_callback_exception = lambda *exc: api.log.error("gui_exception", exc_info=exc)
         self.k = self.root.winfo_fpixels("1i") / 96.0
