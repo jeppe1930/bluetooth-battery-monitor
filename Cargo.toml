@@ -1,0 +1,21 @@
+[package]
+name = "bluetooth-battery-monitor"
+version = "2.0.0"
+edition = "2024"
+description = "Bluetooth Battery Monitor"
+publish = false
+
+[lib]
+name = "btbattery"
+
+[dependencies]
+serde_json = "1.0.157"
+
+[dev-dependencies]
+png = "0.18"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
