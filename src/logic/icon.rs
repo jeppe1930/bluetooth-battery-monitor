@@ -1,6 +1,6 @@
-//! Tray-ikonen: färgad rundad platta med nivån i vitt, pixelidentisk med Python-versionen (Pillow).
+//! Tray-ikonen: färgad rundad platta med nivån i vitt.
 //!
-//! Texten ligger som färdiga masker i assets/level_text.bin (scripts/generate_fixtures.py): för "?" och
+//! Texten ligger som färdiga masker i assets/level_text.bin (Arial Bold, 40 pixlar, 32 för "100"): för "?" och
 //! 0–100 i tur och ordning x, y, bredd, höjd (en byte var) och sedan en byte täckning per pixel.
 
 use super::low_battery::LOW_THRESHOLD;
@@ -50,7 +50,7 @@ fn text_mask(level: Option<u8>) -> Mask {
     }
 }
 
-/// a*b/255 avrundat, som Pillows MULDIV255.
+/// a*b/255 avrundat.
 fn div255(value: u32) -> u8 {
     let t = value + 128;
     (((t >> 8) + t) >> 8) as u8
@@ -76,7 +76,7 @@ pub fn draw(level: Option<u8>) -> Image {
     Image { size: SIZE, rgba }
 }
 
-/// Skalar ned till `size` med Pillows Lanczos-filter. Större än originalet ger originalet.
+/// Skalar ned till `size` med ett Lanczos-filter. Större än originalet ger originalet.
 pub fn draw_scaled(level: Option<u8>, size: usize) -> Image {
     let source = draw(level);
     if size == 0 || size >= SIZE {

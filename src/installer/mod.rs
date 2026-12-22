@@ -141,6 +141,20 @@ fn is_app_dir(dir: &Path) -> bool {
     dir.join(APP_EXE).is_file() && dir.join(UNINSTALL_EXE).is_file()
 }
 
+/// Om mappen bara innehåller rester av appen, t.ex. efter en avbruten radering. Den går bra att installera i.
+fn is_leftover(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    let names: Vec<_> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let is_program = |name: &str| {
+        let name = name.trim_end_matches(".new").trim_end_matches(".old");
+        name == APP_EXE || name == UNINSTALL_EXE
+    };
+    names.iter().any(|n| is_program(n)) && names.iter().all(|n| is_program(n) || n == "logs")
+}
+
 fn installed_dir() -> Option<PathBuf> {
     registry::install_location().filter(|dir| is_app_dir(dir))
 }
@@ -171,7 +185,7 @@ fn validate_dir(text: &str) -> std::result::Result<String, String> {
             return Err("Sökvägen pekar på en fil.".into());
         }
         let mut entries = fs::read_dir(&dir).map_err(|_| NO_ACCESS)?;
-        if entries.next().is_some() && !is_app_dir(&dir) {
+        if entries.next().is_some() && !is_app_dir(&dir) && !is_leftover(&dir) {
             return Err("Mappen innehåller andra filer. Välj en tom mapp eller en ny undermapp.".into());
         }
     }
@@ -452,6 +466,10 @@ fn schedule_delete(dir: &Path) -> Result<()> {
 
 /// Raderar mappen i en egen process med omförsök, eftersom filer kan vara låsta.
 fn schedule_remove(dir: &Path) -> Result<()> {
+    // Ett annat öppet avinstallationsfönster skulle annars låsa sin egen fil.
+    if let Err(error) = process::stop(&dir.join(UNINSTALL_EXE)) {
+        logger::get().warning("stop_uninstaller_failed", &[("error", error.to_string().into())]);
+    }
     // Körs vi själva inifrån mappen måste vi avslutas först, hur länge fönstret än är öppet.
     let wait_for = files::same(&process::exe_dir(), dir).then(std::process::id);
     process::powershell_detached(&delete_script(dir, wait_for))?;
@@ -528,6 +546,15 @@ mod tests {
                 .unwrap_err()
                 .starts_with("Du saknar skrivrättighet")
         );
+
+        let rest = dir.join("rest");
+        fs::create_dir_all(rest.join("logs")).unwrap();
+        assert!(validate(&rest).is_err(), "en mapp med bara logs kan vara någon annans");
+        fs::write(rest.join("uninstall.exe.old"), "x").unwrap();
+        assert!(validate(&rest).unwrap().starts_with("Mappen är OK."));
+        fs::write(rest.join("installer.exe"), "x").unwrap();
+        assert!(validate(&rest).is_err(), "en uppackad zip");
+
         fs::write(dir.join(APP_EXE), "x").unwrap();
         assert!(
             validate(dir).is_err(),

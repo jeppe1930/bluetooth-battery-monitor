@@ -1,4 +1,4 @@
-//! Jämför logiken med facit från Python-versionen (scripts/generate_fixtures.py).
+//! Jämför logiken med facit i tests/fixtures.
 
 use std::cell::Cell;
 use std::fs::File;

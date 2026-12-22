@@ -1,10 +1,4 @@
-__pycache__/
-*.pyc
-.venv/
-venv/
-logs/
-dist/
-build/
-*.spec
-.env
 /target/
+/dist/
+logs/
+.env

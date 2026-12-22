@@ -1,3 +1,0 @@
-pystray>=0.19
-Pillow>=10
-bleak>=0.22

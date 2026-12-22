@@ -1,4 +1,4 @@
-//! Strukturerade loggrader i samma JSON-format som Pythons `json.dumps(..., ensure_ascii=False)`.
+//! Strukturerade loggrader som JSON, med `, ` och `: ` som avgränsare och utan att koda om å, ä och ö.
 
 use std::fmt::Write;
 

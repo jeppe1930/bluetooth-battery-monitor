@@ -118,10 +118,10 @@ fn keep_std_handles() {
     }
 }
 
-/// Avslutar alla körande instanser av just den här exe-filen och väntar tills de är borta.
+/// Avslutar alla andra körande instanser av just den här exe-filen och väntar tills de är borta.
 pub fn stop(exe: &Path) -> Result<()> {
     let name = exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    for pid in pids_named(&name)? {
+    for pid in pids_named(&name)?.into_iter().filter(|&pid| pid != std::process::id()) {
         let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
         // SAFETY: handtaget ägs av `Handle` och stängs där.
         let Ok(process) = (unsafe { OpenProcess(access, false, pid) }).map(Handle) else {

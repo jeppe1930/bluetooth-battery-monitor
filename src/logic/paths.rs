@@ -1,4 +1,4 @@
-//! Windows-sökvägar som text, med samma regler som Pythons `ntpath`/`PureWindowsPath`.
+//! Windows-sökvägar som text: tolkning, normalisering och miljövariabler.
 
 /// En normaliserad sökväg: snedstreck vända, tomma led och `.` borttagna. `..` behålls.
 #[derive(Clone, Debug, PartialEq, Eq)]
