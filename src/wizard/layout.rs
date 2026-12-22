@@ -4,21 +4,68 @@ use super::canvas::{Color, Font, Rect};
 use super::{Mode, Page};
 use crate::installer::{APP_NAME, APP_VERSION};
 
-pub const ACCENT: Color = 0x2563EB;
-pub const ACCENT_HOVER: Color = 0x1D4ED8;
-pub const ACCENT_DISABLED: Color = 0x93B4F5;
+/// Sidopanelen ser likadan ut i ljust och mörkt läge.
 pub const SIDEBAR: Color = 0x0F172A;
 const SIDEBAR_TEXT: Color = 0x94A3B8;
 const VERSION_TEXT: Color = 0x475569;
-pub const TEXT: Color = 0x111827;
-const MUTED: Color = 0x6B7280;
-pub const BORDER: Color = 0xD1D5DB;
-pub const FOOTER: Color = 0xF3F4F6;
 pub const WHITE: Color = 0xFFFFFF;
-const SUCCESS: Color = 0x16A34A;
-const DANGER: Color = 0xDC2626;
-const NOTE: Color = 0xEFF6FF;
-pub const TRACK: Color = 0xE5E7EB;
+/// Bakom vita symboler.
+const GREEN: Color = 0x16A34A;
+const RED: Color = 0xDC2626;
+
+/// Färgerna som skiljer ljust och mörkt läge åt.
+pub struct Palette {
+    pub page: Color,
+    pub text: Color,
+    muted: Color,
+    pub border: Color,
+    /// Även knappar under muspekaren.
+    pub footer: Color,
+    pub accent: Color,
+    pub accent_hover: Color,
+    pub disabled: Color,
+    pub disabled_text: Color,
+    /// Länkar och markeringen runt det som har fokus.
+    pub link: Color,
+    success: Color,
+    danger: Color,
+    note: Color,
+    pub track: Color,
+}
+
+pub static LIGHT: Palette = Palette {
+    page: WHITE,
+    text: 0x111827,
+    muted: 0x6B7280,
+    border: 0xD1D5DB,
+    footer: 0xF3F4F6,
+    accent: 0x2563EB,
+    accent_hover: 0x1D4ED8,
+    disabled: 0x93B4F5,
+    disabled_text: WHITE,
+    link: 0x2563EB,
+    success: GREEN,
+    danger: RED,
+    note: 0xEFF6FF,
+    track: 0xE5E7EB,
+};
+
+pub static DARK: Palette = Palette {
+    page: 0x1E293B,
+    text: 0xF1F5F9,
+    muted: 0xA3B1C6,
+    border: 0x64748B,
+    footer: 0x172033,
+    accent: 0x2563EB,
+    accent_hover: 0x3B76F0,
+    disabled: 0x334155,
+    disabled_text: 0x94A3B8,
+    link: 0x7DB4FB,
+    success: 0x4ADE80,
+    danger: 0xFCA5A5,
+    note: 0x1E3A5F,
+    track: 0x334155,
+};
 
 /// Fönstrets innehåll vid 96 DPI.
 pub const SIZE: (f64, f64) = (780.0, 520.0);
@@ -35,11 +82,31 @@ pub const CHECKBOXES: [&str; 3] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
+    UninstallInstead,
+    Browse,
     Back,
     Primary,
     Cancel,
-    Browse,
-    UninstallInstead,
+}
+
+impl Action {
+    /// I den ordning som Tab går.
+    pub const ALL: [Self; 5] = [
+        Self::UninstallInstead,
+        Self::Browse,
+        Self::Back,
+        Self::Primary,
+        Self::Cancel,
+    ];
+}
+
+/// Texter som är egna kontroller, så att skärmläsare hittar dem.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Label {
+    /// Sidans rubrik. För skärmläsare innehåller den hela sidans text.
+    Heading,
+    /// Ledtexten till textfältet.
+    Field,
 }
 
 #[derive(Debug)]
@@ -47,6 +114,7 @@ pub enum Item {
     Fill(Rect, Color),
     Ellipse(Rect, Color),
     Text(Rect, Font, String, Color),
+    Label(Label, Rect, Font, String, Color),
     Logo(i32, i32),
     Progress(Rect),
     Button {
@@ -67,8 +135,17 @@ pub struct Controls {
     pub checks: [Rect; 3],
 }
 
+/// En färdig sida.
+pub struct Built {
+    pub items: Vec<Item>,
+    pub controls: Option<Controls>,
+    /// Sidans text i läsordning, för skärmläsare.
+    pub spoken: String,
+}
+
 /// Allt som påverkar hur en sida ser ut.
 pub struct View<'a> {
+    pub palette: &'static Palette,
     pub mode: Mode,
     pub page: Page,
     pub existing: Option<&'a str>,
@@ -85,27 +162,28 @@ pub struct Layout<'a> {
     scale: f64,
     /// (typsnitt, text, största bredd) ger bredd och höjd.
     measure: &'a dyn Fn(Font, &str, i32) -> (i32, i32),
+    palette: &'static Palette,
     items: Vec<Item>,
+    spoken: Vec<String>,
     /// Innehållets vänsterkant, bredd och nästa lediga rad.
     x: i32,
     width: i32,
     y: i32,
 }
 
-pub fn build(
-    view: &View,
-    scale: f64,
-    measure: &dyn Fn(Font, &str, i32) -> (i32, i32),
-) -> (Vec<Item>, Option<Controls>) {
+pub fn build(view: &View, scale: f64, measure: &dyn Fn(Font, &str, i32) -> (i32, i32)) -> Built {
     let mut l = Layout {
         scale,
         measure,
+        palette: view.palette,
         items: Vec::new(),
+        spoken: Vec::new(),
         x: 0,
         width: 0,
         y: 0,
     };
     let sidebar = l.sidebar(view);
+    l.spoken.clear();
     l.x = sidebar + l.s(40.0);
     l.width = l.s(SIZE.0) - l.s(40.0) - l.x;
     l.y = l.s(36.0);
@@ -122,7 +200,11 @@ pub fn build(
         Page::Done => l.done(view),
     }
     l.footer(view, sidebar);
-    (l.items, controls)
+    Built {
+        items: l.items,
+        controls,
+        spoken: l.spoken.join("\n"),
+    }
 }
 
 impl Layout<'_> {
@@ -135,7 +217,18 @@ impl Layout<'_> {
         let (w, h) = (self.measure)(font, text, wrap);
         let inner = Rect::new(x + LABEL_PAD, y + LABEL_PAD, w, h);
         self.items.push(Item::Text(inner, font, text.into(), color));
+        let words = text.trim_start_matches(['✓', '●', '•', ' ']);
+        if !words.is_empty() {
+            self.spoken.push(words.into());
+        }
         inner.inset(-LABEL_PAD)
+    }
+
+    /// Gör den senaste textraden till en egen kontroll.
+    fn make_label(&mut self, label: Label) {
+        if let Some(Item::Text(rect, font, text, color)) = self.items.pop() {
+            self.items.push(Item::Label(label, rect, font, text, color));
+        }
     }
 
     /// Textrad på nästa lediga plats, med `above` luft ovanför.
@@ -145,8 +238,9 @@ impl Layout<'_> {
     }
 
     fn heading(&mut self, title: &str, subtitle: &str) {
-        self.label(0.0, Font::Title, title, TEXT);
-        self.label(6.0, Font::Body, subtitle, MUTED);
+        self.label(0.0, Font::Title, title, self.palette.text);
+        self.make_label(Label::Heading);
+        self.label(6.0, Font::Body, subtitle, self.palette.muted);
         self.y += self.s(18.0);
     }
 
@@ -179,7 +273,7 @@ impl Layout<'_> {
         let mut y = brand.bottom() + self.s(34.0);
         for (i, name) in steps.iter().enumerate() {
             let (mark, color, font) = match i.cmp(&current) {
-                std::cmp::Ordering::Less => ("✓", SUCCESS, Font::Side),
+                std::cmp::Ordering::Less => ("✓", GREEN, Font::Side),
                 std::cmp::Ordering::Equal => ("●", WHITE, Font::SideBold),
                 std::cmp::Ordering::Greater => ("○", SIDEBAR_TEXT, Font::Side),
             };
@@ -212,8 +306,9 @@ impl Layout<'_> {
     fn footer(&mut self, view: &View, sidebar: i32) {
         let (width, height) = (self.s(SIZE.0), self.s(SIZE.1));
         let footer = Rect::new(sidebar, height - self.s(64.0), width - sidebar, self.s(64.0));
-        self.items.push(Item::Fill(footer, FOOTER));
-        self.items.push(Item::Fill(Rect { h: 1, ..footer }, BORDER));
+        self.items.push(Item::Fill(footer, self.palette.footer));
+        self.items
+            .push(Item::Fill(Rect { h: 1, ..footer }, self.palette.border));
 
         // Från vänster till höger: text, vad knappen gör, primär, aktiv.
         let ready = view.validation.is_ok();
@@ -264,9 +359,9 @@ impl Layout<'_> {
             "Installeras för ditt konto, ingen administratör behövs",
         ] {
             let y = self.y + self.s(4.0);
-            let mark = self.label_at(self.x, y, self.width, Font::Bold, "✓", SUCCESS);
+            let mark = self.label_at(self.x, y, self.width, Font::Bold, "✓", self.palette.success);
             let x = mark.right() + self.s(10.0);
-            let text = self.label_at(x, y, self.width, Font::Body, line, TEXT);
+            let text = self.label_at(x, y, self.width, Font::Body, line, self.palette.text);
             self.y = mark.bottom().max(text.bottom()) + self.s(4.0);
         }
         let Some(existing) = view.existing else { return };
@@ -275,9 +370,11 @@ impl Layout<'_> {
         let (pad_x, pad_y) = (self.s(14.0), self.s(10.0));
         let wrap = self.s(450.0);
         let height = (self.measure)(Font::Small, &text, wrap).1 + 2 * LABEL_PAD + 2 * pad_y;
-        self.items
-            .push(Item::Fill(Rect::new(self.x, top, self.width, height), NOTE));
-        self.label_at(self.x + pad_x, top + pad_y, wrap, Font::Small, &text, TEXT);
+        self.items.push(Item::Fill(
+            Rect::new(self.x, top, self.width, height),
+            self.palette.note,
+        ));
+        self.label_at(self.x + pad_x, top + pad_y, wrap, Font::Small, &text, self.palette.text);
 
         let link = "Avinstallera i stället";
         let (w, h) = (self.measure)(Font::Small, link, self.width);
@@ -287,7 +384,8 @@ impl Layout<'_> {
 
     fn options(&mut self, view: &View) -> Controls {
         self.heading("Alternativ", "Välj var appen ska installeras och hur den ska startas.");
-        self.label(0.0, Font::Bold, "Installationsmapp", TEXT);
+        self.label(0.0, Font::Bold, "Installationsmapp", self.palette.text);
+        self.make_label(Label::Field);
         let y = self.y + self.s(6.0);
         let browse = "Bläddra…";
         let (text_width, text_height) = (self.measure)(Font::Body, browse, i32::MAX / 2);
@@ -299,8 +397,8 @@ impl Layout<'_> {
         self.y = y + field_height;
 
         let (message, color) = match view.validation {
-            Ok(message) => (message, MUTED),
-            Err(message) => (message, DANGER),
+            Ok(message) => (message, self.palette.muted),
+            Err(message) => (message, self.palette.danger),
         };
         self.label(6.0, Font::Small, message, color);
         self.y += self.s(16.0);
@@ -315,14 +413,14 @@ impl Layout<'_> {
 
     fn confirm(&mut self, view: &View) {
         self.heading("Avinstallera", &format!("{APP_NAME} tas bort från den här datorn."));
-        self.label(0.0, Font::Bold, "Följande tas bort", TEXT);
+        self.label(0.0, Font::Bold, "Följande tas bort", self.palette.text);
         self.y += self.s(6.0);
         for line in [
             view.existing.unwrap_or_default(),
-            "Autostart, genvägar och registerpost",
+            "Autostart, genvägar, inställningar och registerpost",
             "Loggfiler",
         ] {
-            self.label(2.0, Font::Body, &format!("•   {line}"), TEXT);
+            self.label(2.0, Font::Body, &format!("•   {line}"), self.palette.text);
             self.y += self.s(2.0);
         }
     }
@@ -337,19 +435,19 @@ impl Layout<'_> {
         self.items.push(Item::Progress(bar));
         self.y = bar.bottom() + self.s(16.0);
         for step in view.done_steps {
-            self.label(2.0, Font::Body, &format!("✓   {step}"), SUCCESS);
+            self.label(2.0, Font::Body, &format!("✓   {step}"), self.palette.success);
             self.y += self.s(2.0);
         }
         if let Some(step) = view.current_step {
-            self.label(2.0, Font::Bold, &format!("●   {step}…"), TEXT);
+            self.label(2.0, Font::Bold, &format!("●   {step}…"), self.palette.text);
         }
     }
 
     fn done(&mut self, view: &View) {
         let (mark, color) = if view.error.is_some() {
-            ("✕", DANGER)
+            ("✕", RED)
         } else {
-            ("✓", SUCCESS)
+            ("✓", GREEN)
         };
         let (x, y, size) = (self.x, self.y + self.s(8.0), self.s(64.0));
         let far = self.s(62.0);
@@ -366,17 +464,33 @@ impl Layout<'_> {
             (None, Mode::Uninstall) => "Avinstallationen är klar",
             (None, Mode::Install) => "Installationen är klar",
         };
-        self.label(0.0, Font::Title, title, TEXT);
+        self.label(0.0, Font::Title, title, self.palette.text);
+        self.make_label(Label::Heading);
         match (view.error, view.mode) {
             (Some(error), _) => {
-                self.label(8.0, Font::Body, error, TEXT);
-                self.label(8.0, Font::Body, &format!("Loggen finns i {}", view.log_dir), MUTED);
+                self.label(8.0, Font::Body, error, self.palette.text);
+                self.label(
+                    8.0,
+                    Font::Body,
+                    &format!("Loggen finns i {}", view.log_dir),
+                    self.palette.muted,
+                );
             }
-            (None, Mode::Uninstall) => self.label(8.0, Font::Body, &format!("{APP_NAME} är borttaget."), MUTED),
+            (None, Mode::Uninstall) => self.label(
+                8.0,
+                Font::Body,
+                &format!("{APP_NAME} är borttaget."),
+                self.palette.muted,
+            ),
             (None, Mode::Install) => {
                 let hint = "Ikonen visas i aktivitetsfältet. Om du inte ser den, klicka på pilen (^) och dra ut den.";
-                self.label(8.0, Font::Body, hint, MUTED);
-                self.label(8.0, Font::Body, &format!("Installerad i {}", view.dir), MUTED);
+                self.label(8.0, Font::Body, hint, self.palette.muted);
+                self.label(
+                    8.0,
+                    Font::Body,
+                    &format!("Installerad i {}", view.dir),
+                    self.palette.muted,
+                );
             }
         }
     }

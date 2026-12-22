@@ -1,5 +1,5 @@
 //! Wizarden utan riktig installation, för att granska utseendet.
-//! Argument: install | update | uninstall | nothing | fail, och valfri skala (t.ex. 1.5).
+//! Argument: install | update | uninstall | nothing | fail, valfri skala (t.ex. 1.5) och `dark`.
 
 #[cfg(windows)]
 fn main() {
@@ -72,7 +72,7 @@ fn main() {
         fail: kind == "fail",
     };
     files::init_com();
-    std::process::exit(wizard::run_scaled(mode, demo, scale).unwrap());
+    std::process::exit(wizard::run_with(mode, demo, scale, args.iter().any(|a| a == "dark")).unwrap());
 }
 
 #[cfg(not(windows))]

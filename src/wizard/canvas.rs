@@ -11,7 +11,7 @@ use crate::logic::icon::Image;
 /// 0xRRGGBB
 pub type Color = u32;
 
-fn colorref(color: Color) -> COLORREF {
+pub fn colorref(color: Color) -> COLORREF {
     COLORREF((color & 0xFF) << 16 | color & 0xFF00 | color >> 16)
 }
 
@@ -220,6 +220,19 @@ impl Canvas {
     pub fn framed(&self, rect: Rect, fill: Color, border: Color) {
         self.fill(rect, border);
         self.fill(rect.inset(1), fill);
+    }
+
+    /// Ram utan fyllning.
+    pub fn outline(&self, rect: Rect, width: i32, color: Color) {
+        let Rect { x, y, w, h } = rect;
+        for side in [
+            Rect::new(x, y, w, width),
+            Rect::new(x, rect.bottom() - width, w, width),
+            Rect::new(x, y, width, h),
+            Rect::new(rect.right() - width, y, width, h),
+        ] {
+            self.fill(side, color);
+        }
     }
 
     pub fn ellipse(&self, rect: Rect, color: Color) {
