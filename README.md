@@ -2,7 +2,8 @@
 
 A small Windows app that shows the battery level of your Bluetooth devices in the taskbar, including AirPods.
 
-- The icon shows the lowest level among your devices. Hover to see them all.
+- The icon beside the clock shows the lowest level among your devices. Hover to see them all.
+- With several displays, you choose which taskbar to show it on, or all of them.
 - You get a notification when a device runs low.
 - AirPods show left, right and case separately, and whether they are charging.
 
@@ -20,7 +21,8 @@ Requires 64-bit Windows 10 or 11. No administrator rights are needed.
 
 The app is not code-signed, so Windows may show a SmartScreen warning. Choose **More info** > **Run anyway** to continue.
 
-If you don't see the icon, click the arrow (^) in the taskbar and drag it out.
+Windows may also put an icon behind the arrow (^) in the taskbar. If you drag that one out, it replaces the app's own on
+the main display.
 
 ## Use
 
@@ -29,6 +31,7 @@ Click the icon to open the menu:
 | Menu item | What it does |
 |---|---|
 | Notify at (*Varna vid*) | Sets the level for low battery notifications (20% by default), or turns them off |
+| Show on (*Visa på*) | Chooses the display, or all displays. Shown when more than one taskbar is found |
 | Start with Windows (*Starta med Windows*) | Turns automatic start on or off |
 | Check for updates (*Sök efter uppdateringar*) | Turns the daily check for new versions on or off |
 | English / Svenska | Switches language. The choice is remembered |
@@ -46,6 +49,8 @@ folder with its settings and logs, the automatic start and the shortcut.
 
 ## Troubleshooting
 
+- **The level is missing on a display:** it needs a taskbar. Check Windows **Settings** > **Personalization** >
+  **Taskbar** > **Taskbar behaviors**. It is hidden while a full-screen window covers the taskbar.
 - **A device shows "unknown" (*okänt*):** it does not report its battery level to Windows.
 - **AirPods show "unknown" (*okänt*):** they must be paired with the PC and either in your ears or in the open
   case. Then choose **Refresh now** (*Uppdatera nu*).

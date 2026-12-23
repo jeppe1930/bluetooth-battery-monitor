@@ -46,6 +46,14 @@ pub fn menu_autostart() -> &'static str {
     pick("Starta med Windows", "Start with Windows")
 }
 
+pub fn menu_show_on() -> &'static str {
+    pick("Visa på", "Show on")
+}
+
+pub fn menu_all_screens() -> &'static str {
+    pick("Alla skärmar", "All displays")
+}
+
 pub fn menu_update_check() -> &'static str {
     pick("Sök efter uppdateringar", "Check for updates")
 }

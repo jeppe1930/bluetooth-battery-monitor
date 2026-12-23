@@ -11,10 +11,9 @@ use std::thread;
 use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, HGDIOBJ,
-};
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFY_ICON_DATA_FLAGS,
     NOTIFY_ICON_MESSAGE, NOTIFYICONDATAW, Shell_NotifyIconW, ShellExecuteW,
@@ -23,11 +22,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, w};
 
 use super::autostart::Autostart;
+use super::badge::{Badge, create_bitmap};
+use super::screens::{self, Bar};
 use super::settings::Settings;
 use super::{Result, ble, dark, logger, register_class, update};
 use crate::logic::lang::{self, Lang};
 use crate::logic::low_battery::{self, LowBattery, THRESHOLDS};
 use crate::logic::record::Log;
+use crate::logic::screens::{Choice, Screen, labels};
 use crate::logic::{Reading, Status, icon, lowest, text};
 
 /// Installern hittar en körande app via fönsterklassen.
@@ -42,6 +44,9 @@ const ID_NEW_VERSION: usize = 4;
 const ID_UPDATE_CHECK: usize = 5;
 const ID_LANGUAGE: usize = 6;
 const ID_AUTOSTART: usize = 7;
+const ID_ALL_SCREENS: usize = 200;
+/// Plus skärmens plats i listan.
+const ID_SCREEN: usize = 201;
 /// Plus gränsen i procent.
 const ID_THRESHOLD: usize = 100;
 
@@ -91,6 +96,14 @@ impl Waker {
 
 /// Hur ofta det kontrolleras om ett dygn har gått, och hur snart ett misslyckat försök görs om.
 const UPDATE_INTERVAL: Duration = Duration::from_secs(60 * 60);
+/// Hur ofta skärmarna läses om ingenting har hänt. Klockan blir bredare när Windows visar en symbol bredvid den.
+const SCREENS_INTERVAL: Duration = Duration::from_secs(15);
+/// Efter en ändring dröjer det innan alla aktivitetsfält finns, så då läses de några gånger tätt.
+const SCREENS_RETRY: Duration = Duration::from_secs(1);
+const SCREENS_RETRIES: u32 = 6;
+/// Hur ofta nivåerna på aktivitetsfälten kontrollerar att de syns.
+const FOLLOW_MS: u32 = 500;
+const TIMER_FOLLOW: usize = 1;
 /// Klick på en notis (NIN_BALLOONUSERCLICK).
 const NOTE_CLICKED: u32 = WM_USER + 5;
 
@@ -105,6 +118,7 @@ pub struct UpdateCheck {
 enum Message {
     Reading(Update),
     NewVersion(String),
+    Screens(Vec<Bar>),
 }
 
 /// Allt som fönstertråden behöver efter en läsning.
@@ -136,6 +150,12 @@ struct Tray {
     /// Om den senaste notisen gällde en ny version, så att ett klick på den öppnar nedladdningen.
     update_note: Cell<bool>,
     menu_open: Cell<bool>,
+    bars: RefCell<Vec<Bar>>,
+    badges: RefCell<Vec<Badge>>,
+    /// Nivån och gränsen för rött, som i ikonen.
+    level: Cell<(Option<u8>, u8)>,
+    /// Ber om en ny läsning av skärmarna.
+    screens_changed: Sender<()>,
 }
 
 thread_local! {
@@ -160,12 +180,15 @@ pub fn run(
     let (message_tx, messages) = mpsc::channel();
     let (wake_tx, wakes) = mpsc::channel();
     let waker = Waker(wake_tx);
+    let (screens_changed, changes) = mpsc::channel();
+    screens::use_real_pixels();
     // Lever lika länge som processen, så att fönsterproceduren kan hålla en referens.
     let tray: &'static Tray = Box::leak(Box::new(Tray::new(
         settings.clone(),
         autostart,
         messages,
         waker.clone(),
+        screens_changed,
     )?));
     let window = tray.window;
     TRAY.set(Some(tray));
@@ -182,6 +205,24 @@ pub fn run(
             post(&reading_tx, target, Message::Reading(update));
         });
     })?;
+    let screens_tx = message_tx.clone();
+    thread::Builder::new().name("screens".into()).spawn(move || {
+        ble::init_thread();
+        screens::use_real_pixels();
+        watch_screens(&changes, |bars| post(&screens_tx, target, Message::Screens(bars)));
+    })?;
+    // SAFETY: funktionen är vanlig, och körs på den här tråden av meddelandeloopen. Haken försvinner med tråden.
+    unsafe {
+        SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
     thread::Builder::new().name("updates".into()).spawn(move || {
         ble::init_thread();
         thread::sleep(updates.delay);
@@ -204,6 +245,33 @@ pub fn run(
     tray.notify_icon(NIM_DELETE, NOTIFY_ICON_DATA_FLAGS(0), |_| {});
     log.info("app_stop", &[]);
     Ok(()) // arbetstråden inväntas inte; den kan vara mitt i en skanning
+}
+
+fn watch_screens(changes: &Receiver<()>, mut publish: impl FnMut(Vec<Bar>)) {
+    let mut last = Vec::new();
+    let mut retries = SCREENS_RETRIES;
+    loop {
+        let bars = screens::read();
+        if bars != last {
+            last.clone_from(&bars);
+            publish(bars);
+        }
+        let wait = if retries > 0 { SCREENS_RETRY } else { SCREENS_INTERVAL };
+        retries = match changes.recv_timeout(wait) {
+            Ok(()) => {
+                changes.try_iter().for_each(drop);
+                SCREENS_RETRIES
+            }
+            Err(RecvTimeoutError::Timeout) => retries.saturating_sub(1),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+    }
+}
+
+extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if let Some(tray) = TRAY.with_borrow(|t| *t) {
+        tray.follow_bars();
+    }
 }
 
 /// Lämnar över till fönstertråden.
@@ -292,7 +360,13 @@ fn summarize(reading: &Reading, low: &mut LowBattery, threshold: u8) -> Update {
 }
 
 impl Tray {
-    fn new(settings: Settings, autostart: Autostart, messages: Receiver<Message>, waker: Waker) -> Result<Self> {
+    fn new(
+        settings: Settings,
+        autostart: Autostart,
+        messages: Receiver<Message>,
+        waker: Waker,
+        screens_changed: Sender<()>,
+    ) -> Result<Self> {
         let shared = Shared::new(&settings);
         lang::set(shared.language());
         let threshold = shared.threshold.load(Ordering::Relaxed);
@@ -312,6 +386,10 @@ impl Tray {
             autostart,
             shared: Arc::new(shared),
             menu_open: Cell::default(),
+            bars: RefCell::default(),
+            badges: RefCell::default(),
+            level: Cell::new((None, low_battery::red_limit(threshold))),
+            screens_changed,
         })
     }
 
@@ -361,6 +439,8 @@ impl Tray {
         self.tooltip.replace(update.tooltip);
         self.notify_icon(NIM_MODIFY, NIF_TIP, |data| data.szTip = tip);
         self.menu.replace(update.menu);
+        self.level.set((update.level, update.red_limit));
+        self.update_badges();
         self.status.set(update.status);
 
         for (device, message) in update.notes {
@@ -369,6 +449,64 @@ impl Tray {
                 log.error("notify_failed", &[("device", device.into())]);
             }
         }
+    }
+
+    /// Skapar nivåerna på de valda skärmarnas aktivitetsfält.
+    fn show_on_screens(&self) {
+        let chosen = self.settings.show_on().shown_on(&self.screens());
+        let bars = self.bars.borrow().clone();
+        let new = bars
+            .into_iter()
+            .zip(chosen)
+            .filter(|(bar, chosen)| *chosen && !bar.has_icon)
+            .filter_map(|(bar, _)| match Badge::new(bar, self.window, WM_TRAY) {
+                Ok(badge) => Some(badge),
+                Err(error) => {
+                    logger::get().error("badge_failed", &[("error", error.to_string().into())]);
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        // SAFETY: fönstret är vårt.
+        unsafe {
+            if new.is_empty() {
+                let _ = KillTimer(Some(self.window), TIMER_FOLLOW);
+            } else {
+                SetTimer(Some(self.window), TIMER_FOLLOW, FOLLOW_MS, None);
+            }
+        }
+        drop(self.badges.replace(new));
+        self.update_badges();
+        self.follow_bars();
+    }
+
+    fn screens(&self) -> Vec<Screen> {
+        self.bars.borrow().iter().map(|bar| bar.screen.clone()).collect()
+    }
+
+    fn update_badges(&self) {
+        let (level, red_limit) = self.level.get();
+        for badge in &*self.badges.borrow() {
+            badge.set(level, red_limit, &self.tooltip.borrow());
+        }
+    }
+
+    fn follow_bars(&self) {
+        // Körs igen om en halv sekund, så det gör inget om listan är upptagen.
+        let Ok(badges) = self.badges.try_borrow() else { return };
+        let missing = badges.iter().filter(|badge| !badge.follow()).count();
+        if missing > 0 {
+            let _ = self.screens_changed.send(());
+        }
+    }
+
+    fn choose_screens(&self, choice: &Choice) {
+        let log = logger::get();
+        log.info("screens_changed", &[("all", (*choice == Choice::All).into())]);
+        if let Err(error) = self.settings.set_show_on(choice) {
+            log.error("settings_save_failed", &[("error", error.to_string().into())]);
+        }
+        self.show_on_screens();
     }
 
     fn notify(&self, title: &str, message: &str) -> bool {
@@ -411,6 +549,18 @@ impl Tray {
             thresholds.add_choice(&text::threshold(percent), id, MFT_RADIOCHECK, percent == current)?;
         }
         menu.add_submenu(text::menu_threshold(), thresholds)?;
+        let screens = self.screens();
+        if screens.len() > 1 {
+            let choice = self.settings.show_on();
+            let all = choice == Choice::All;
+            let submenu = Menu::new()?;
+            submenu.add_choice(text::menu_all_screens(), ID_ALL_SCREENS, MFT_RADIOCHECK, all)?;
+            for (i, (label, shown)) in labels(&screens).iter().zip(choice.shown_on(&screens)).enumerate() {
+                let label = label.replace('&', "&&");
+                submenu.add_choice(&label, ID_SCREEN + i, MFT_RADIOCHECK, shown && !all)?;
+            }
+            menu.add_submenu(text::menu_show_on(), submenu)?;
+        }
         menu.add_choice(text::menu_autostart(), ID_AUTOSTART, MFT_STRING, self.autostart.is_on())?;
         menu.add_choice(text::menu_update_check(), ID_UPDATE_CHECK, MFT_STRING, update_check)?;
         menu.add(text::menu_language(), ID_LANGUAGE, true)?;
@@ -468,6 +618,12 @@ impl Tray {
                 lang::set(language);
                 self.shared.english.store(language == Lang::English, Ordering::Relaxed);
                 let _ = self.waker.0.send(Wake::Language);
+            }
+            ID_ALL_SCREENS => self.choose_screens(&Choice::All),
+            id if id >= ID_SCREEN => {
+                if let Some(screen) = self.screens().get(id - ID_SCREEN) {
+                    self.choose_screens(&Choice::One(screen.id.clone()));
+                }
             }
             ID_AUTOSTART => {
                 let on = !self.autostart.is_on();
@@ -540,8 +696,16 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
                     match message {
                         Message::Reading(update) => tray.apply(update),
                         Message::NewVersion(version) => tray.show_new_version(version),
+                        Message::Screens(bars) => {
+                            tray.bars.replace(bars);
+                            tray.show_on_screens();
+                        }
                     }
                 }
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == TIMER_FOLLOW => {
+                tray.follow_bars();
                 return LRESULT(0);
             }
             WM_CLOSE => {
@@ -553,10 +717,12 @@ extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM, lpara
             WM_DISPLAYCHANGE => {
                 tray.hide();
                 tray.show();
+                let _ = tray.screens_changed.send(());
                 return LRESULT(0);
             }
             m if m == tray.taskbar_created => {
                 tray.show();
+                let _ = tray.screens_changed.send(());
                 return LRESULT(0);
             }
             _ => {}
@@ -670,27 +836,16 @@ fn create_icon(level: Option<u8>, red_limit: u8) -> Result<HICON> {
     let size = usize::try_from(unsafe { GetSystemMetrics(SM_CXICON) }).unwrap_or(32);
     let image = icon::draw_scaled(level, red_limit, size);
     let side = image.size as i32;
-    let info = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side,
-            biHeight: -side, // uppifrån och ned
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // SAFETY: DIB-sektionen är side*side*4 byte, precis som bilden. CreateIconIndirect kopierar
-    // bitmapparna, så de kan frigöras direkt efteråt.
+    let pixels: Vec<[u8; 4]> = image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, a]| [b, g, r, a])
+        .collect();
+    // SAFETY: CreateIconIndirect kopierar bitmapparna, så de kan frigöras direkt efteråt.
     unsafe {
-        let mut bits: *mut c_void = std::ptr::null_mut();
-        let color = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        let target = std::slice::from_raw_parts_mut(bits.cast::<[u8; 4]>(), image.size * image.size);
-        for (out, [r, g, b, a]) in target.iter_mut().zip(image.rgba.as_chunks::<4>().0) {
-            *out = [*b, *g, *r, *a];
-        }
+        let color = create_bitmap(side, side, &pixels)?;
         let mask_bits = vec![0u8; image.size.div_ceil(16) * 2 * image.size];
         let mask = CreateBitmap(side, side, 1, 1, Some(mask_bits.as_ptr().cast()));
         let icon = CreateIconIndirect(&ICONINFO {
@@ -753,7 +908,7 @@ mod tests {
         let (key, autostart) = autostart("menu");
         let (_messages, messages) = mpsc::channel();
         let (waker, wakes) = mpsc::channel();
-        let tray = Tray::new(settings.clone(), autostart, messages, Waker(waker)).unwrap();
+        let tray = Tray::new(settings.clone(), autostart, messages, Waker(waker), mpsc::channel().0).unwrap();
         let off = Reading {
             status: Status::Off,
             devices: Vec::new(),
@@ -794,6 +949,36 @@ mod tests {
         assert!(!settings.update_check());
         assert!(menu().contains(&text::menu_update_check().to_owned()));
         assert!(!menu().iter().any(|row| row.starts_with("Ny version")));
+
+        assert!(!menu().contains(&"Visa på".to_owned()), "bara en skärm");
+        tray.bars.replace(vec![Bar::fake("a", true), Bar::fake("b", false)]);
+        let screens = || {
+            let rows = menu();
+            let start = rows.iter().position(|row| row == "Visa på").unwrap();
+            rows[start + 1..start + 4].to_vec()
+        };
+        let (all, first, second) = ("  Alla skärmar", "  Skärm && a (huvudskärm)", "  Skärm && b");
+        let chosen = |row: &str| format!("{row} (vald)");
+        assert_eq!(screens(), [all, &chosen(first), second]);
+        tray.command(ID_SCREEN + 1);
+        assert_eq!(settings.show_on(), Choice::One("b".into()));
+        assert_eq!(screens(), [all, first, &chosen(second)]);
+        assert_eq!(tray.badges.borrow().len(), 1);
+        tray.bars.borrow_mut().pop();
+        tray.show_on_screens();
+        assert_eq!(
+            tray.badges.borrow().len(),
+            1,
+            "huvudskärmen tills den valda är tillbaka"
+        );
+        tray.bars.borrow_mut().push(Bar::fake("b", false));
+        tray.command(ID_ALL_SCREENS);
+        assert_eq!(settings.show_on(), Choice::All);
+        assert_eq!(screens(), [&chosen(all), first, second]);
+        assert_eq!(tray.badges.borrow().len(), 2);
+        tray.bars.borrow_mut().clear();
+        tray.show_on_screens();
+        assert!(tray.badges.borrow().is_empty());
 
         for on in [true, false, true] {
             tray.command(ID_AUTOSTART);

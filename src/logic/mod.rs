@@ -9,6 +9,7 @@ pub mod packet;
 pub mod paths;
 pub mod pnp;
 pub mod record;
+pub mod screens;
 pub mod text;
 pub mod update;
 

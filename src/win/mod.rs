@@ -1,6 +1,7 @@
 //! Windows-lagret.
 
 pub mod autostart;
+pub mod badge;
 pub mod ble;
 pub mod dark;
 pub mod devices;
@@ -8,6 +9,7 @@ pub mod files;
 pub mod instance;
 pub mod logger;
 pub mod process;
+pub mod screens;
 pub mod settings;
 pub mod tray;
 pub mod update;

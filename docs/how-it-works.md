@@ -23,6 +23,18 @@ PowerShell if that fails.
 - Each device gives one notification, and another only after it has been above the limit. Devices known to be charging
   give none.
 
+## Showing the level on several displays
+
+Windows only shows app icons on the main display, and Windows 11 hides new ones behind an arrow. The app therefore places
+a small window of its own on the taskbar, to the left of the clock.
+
+- It is not part of the taskbar, so it may cover app buttons if the taskbar is full.
+- It is hidden when another window covers the taskbar, and follows a taskbar that hides automatically.
+- The ordinary icon is always there too, since notifications need it. If it has been dragged out from behind the arrow, the
+  app does not add its own on the main display. On Windows 10 this cannot be detected, so there only the ordinary icon is
+  used on the main display.
+- The chosen display is saved in `settings.json`. While it is disconnected, the main display is used.
+
 ## Update check
 
 Once a day the app asks the GitHub API for the latest release. A newer version gives one notification and a menu item

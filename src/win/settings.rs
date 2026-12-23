@@ -11,6 +11,7 @@ use windows_registry::CURRENT_USER;
 use super::Result;
 use crate::logic::lang::Lang;
 use crate::logic::low_battery::DEFAULT_THRESHOLD;
+use crate::logic::screens::Choice;
 
 pub const FILE_NAME: &str = "settings.json";
 /// Version 1.0.0 sparade inställningarna i registret.
@@ -19,6 +20,7 @@ const OLD_KEY: &str = "Software\\BluetoothBatteryMonitor";
 const THRESHOLD: &str = "low_battery_threshold";
 const LANGUAGE: &str = "language";
 const UPDATE_CHECK: &str = "check_for_updates";
+const SHOW_ON: &str = "show_on";
 const LAST_UPDATE_CHECK: &str = "last_update_check";
 const LATEST_VERSION: &str = "latest_version";
 const NOTIFIED_VERSION: &str = "notified_version";
@@ -89,6 +91,15 @@ impl Settings {
 
     pub fn set_language(&self, lang: Lang) -> Result<()> {
         self.set([(LANGUAGE, lang.code().into())])
+    }
+
+    /// Skärmarna där nivån visas.
+    pub fn show_on(&self) -> Choice {
+        Choice::from_setting(self.get_text(SHOW_ON))
+    }
+
+    pub fn set_show_on(&self, choice: &Choice) -> Result<()> {
+        self.set([(SHOW_ON, choice.setting().into())])
     }
 
     /// Om appen får leta efter nya versioner. På från början.
